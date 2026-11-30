@@ -17,8 +17,9 @@
  *     -> subtitles:[{url:".../<id>_eng_3.ass",language:"English (...)",format:"ass",default:true}, ...]
  *
  * The `?v=N` variants share the same `aid` and the same tracks, so embed pages
- * are deduped by aid. Only .ass/.ssa are returned; Reanime also lists .srt and
- * .sup, which are deliberately dropped.
+ * are deduped by aid. Only English .ass/.ssa full-dialogue tracks are returned:
+ * Reanime also lists .srt/.sup, other languages, and signs-only/forced tracks,
+ * which are dropped because a player that picks one looks mistimed.
  *
  * Ids: Nuvio passes anime catalogue ids as `kitsu:11:45` (value:episode) and
  * TMDB ids as `tmdb:123:2:1` (value:season:episode). ani.zip maps any of those
@@ -214,8 +215,11 @@ async function playerLinks(anilistId, malId, episode) {
     { headers: API_HEADERS }
   );
   const servers = Array.isArray(body && body.servers) ? body.servers : [];
+  // Prefer the sub release: dub mirrors can carry differently timed tracks.
+  const subs = servers.filter((server) => server && server.dataType === "sub");
+  const pool = subs.length ? subs : servers;
   const links = [];
-  for (const server of servers) {
+  for (const server of pool) {
     const dataLink = server && server.dataLink;
     if (!dataLink) continue;
     const match = /\/e\/([^/?#]+)/.exec(String(dataLink));
@@ -256,6 +260,22 @@ export function languageCode(label) {
   return LANGUAGE_CODES[first] || "en";
 }
 
+// Reanime labels every track with its language first ("English (...)",
+// "Portuguese (...)", "Language (enm) ..."). Only English tracks are wanted, so
+// match the leading word rather than guessing from a language code.
+export function isEnglish(label) {
+  return /^english\b/i.test(String(label || "").trim());
+}
+
+// Signs/songs/forced/honorific tracks only cover OP/ED and on-screen text. A
+// player that picks one looks mistimed: no dialogue, text at odd moments. Full
+// dialogue tracks carry the whole episode.
+const PARTIAL_TRACK = /\b(forced|signs?|songs?|honorific|karaoke|lyrics?)\b/i;
+
+export function isFullTrack(track) {
+  return !PARTIAL_TRACK.test(String((track && track.language) || ""));
+}
+
 function shortHash(text) {
   let hash = 2166136261;
   for (let i = 0; i < text.length; i++) {
@@ -292,20 +312,29 @@ export async function getSubtitles(mediaType, rawId) {
   );
 
   const seen = new Set();
-  const subtitles = [];
+  const english = [];
   for (const page of pages) {
     for (const track of parseSubtitleTracks(page)) {
-      if (!isAss(track) || seen.has(track.url)) continue;
+      if (!isAss(track) || !isEnglish(track.language) || seen.has(track.url)) continue;
       seen.add(track.url);
-      subtitles.push({
-        id: "reanime-" + shortHash(track.url),
-        url: track.url,
-        lang: languageCode(track.language),
-        label: track.language || "Reanime"
-      });
+      english.push(track);
     }
   }
-  return subtitles;
+
+  // Keep full dialogue tracks. If a title only ships signs/forced tracks, fall
+  // back to them rather than returning nothing.
+  const full = english.filter(isFullTrack);
+  const chosen = full.length ? full : english;
+  // Reanime flags the canonical full track default:true; put it first so the
+  // player's auto-pick is the one that lines up.
+  chosen.sort((a, b) => Number(b.isDefault) - Number(a.isDefault));
+
+  return chosen.map((track) => ({
+    id: "reanime-" + shortHash(track.url),
+    url: track.url,
+    lang: languageCode(track.language),
+    label: track.language || "Reanime"
+  }));
 }
 
 function json(value, status = 200) {

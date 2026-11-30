@@ -47,8 +47,10 @@ const embed = (tracks) =>
   );
 
 const ASS_TRACKS = [
-  { url: "https://fetch2.subtites4you.com/subtitles/abc/abc_eng_3.ass", language: "English (Signs & Songs)", format: "ass", isDefault: true },
-  { url: "https://fetch2.subtites4you.com/subtitles/abc/abc_eng_4.ass", language: "English (Dialogue)", format: "ass", isDefault: false },
+  { url: "https://fetch2.subtites4you.com/subtitles/abc/abc_eng_3.ass", language: "English (Signs & Songs)", format: "ass", isDefault: false },
+  { url: "https://fetch2.subtites4you.com/subtitles/abc/abc_eng_4.ass", language: "English (Dialogue)", format: "ass", isDefault: true },
+  { url: "https://fetch2.subtites4you.com/subtitles/abc/abc_eng_5.ass", language: "English Forced [MTBB]", format: "ass", isDefault: false },
+  { url: "https://fetch2.subtites4you.com/subtitles/abc/abc_por_6.ass", language: "Portuguese (Portuguese (BR))", format: "ass", isDefault: false },
   { url: "https://fetch2.subtites4you.com/subtitles/abc/abc.srt", language: "English (Dubtitle(AI))", format: "srt", isDefault: false }
 ];
 
@@ -77,7 +79,29 @@ test("maps a label to a language code and defaults to English", () => {
   assert.equal(languageCode(""), "en");
 });
 
-test("resolves a kitsu episode to Reanime and returns only .ass subtitles", async () => {
+test("falls back to a signs-only English track when it is all Reanime has", async () => {
+  const only = [
+    { url: "https://fetch2.subtites4you.com/subtitles/z/z_eng_1.ass", language: "English (Signs & Songs)", format: "ass", isDefault: false }
+  ];
+  const mock = mockFetch([
+    { match: "api.ani.zip", response: () => json({ mappings: { anilist_id: 5, mal_id: 5 } }) },
+    {
+      match: "reanime.cz/api/flix/5/1",
+      response: () => json({ success: true, servers: [{ dataLink: "https://flixcloud.cc/e/z?v=1" }] })
+    },
+    { match: "flixcloud.cc/e/z", response: () => embed(only) }
+  ]);
+
+  try {
+    const subtitles = await getSubtitles("series", "mal:5:1");
+    assert.equal(subtitles.length, 1);
+    assert.equal(subtitles[0].label, "English (Signs & Songs)");
+  } finally {
+    mock.restore();
+  }
+});
+
+test("resolves a kitsu episode and returns only the English full-dialogue track", async () => {
   const mock = mockFetch([
     { match: "api.ani.zip", response: () => json({ mappings: { anilist_id: 176496, mal_id: 58567 } }) },
     {
@@ -96,11 +120,11 @@ test("resolves a kitsu episode to Reanime and returns only .ass subtitles", asyn
 
   try {
     const subtitles = await getSubtitles("series", "kitsu:48671:1");
-    assert.equal(subtitles.length, 2);
-    assert.deepEqual(subtitles.map((s) => s.url), [ASS_TRACKS[0].url, ASS_TRACKS[1].url]);
-    assert.deepEqual(subtitles.map((s) => s.lang), ["en", "en"]);
-    assert.equal(subtitles[0].label, "English (Signs & Songs)");
-    assert.ok(subtitles.every((s) => /\.ass$/.test(s.url)));
+    assert.equal(subtitles.length, 1);
+    assert.equal(subtitles[0].url, ASS_TRACKS[1].url);
+    assert.equal(subtitles[0].lang, "en");
+    assert.equal(subtitles[0].label, "English (Dialogue)");
+    assert.ok(/\.ass$/.test(subtitles[0].url));
 
     const flix = mock.calls.find((call) => call.url.includes("/api/flix/"));
     assert.ok(flix.url.includes("/api/flix/176496/1?mal=58567"));
@@ -124,7 +148,7 @@ test("uses an AniList id directly, without a mapping hop", async () => {
 
   try {
     const subtitles = await getSubtitles("anime", "anilist:21:1");
-    assert.equal(subtitles.length, 2);
+    assert.equal(subtitles.length, 1);
     assert.ok(!mock.calls.some((call) => call.url.includes("api.ani.zip")));
   } finally {
     mock.restore();
@@ -156,7 +180,7 @@ test("walks the AniList sequel chain for a TMDB season above 1", async () => {
 
   try {
     const subtitles = await getSubtitles("series", "tmdb:127532:2:1");
-    assert.equal(subtitles.length, 2);
+    assert.equal(subtitles.length, 1);
     assert.ok(mock.calls.some((call) => call.url.includes("/api/flix/176496/1?mal=52299")));
   } finally {
     mock.restore();
@@ -209,7 +233,7 @@ test("serves the manifest and the subtitle route", async () => {
 
     const response = await get("/subtitles/series/kitsu%3A48671%3A1.json");
     assert.equal(response.status, 200);
-    assert.equal(JSON.parse(response.body).subtitles.length, 2);
+    assert.equal(JSON.parse(response.body).subtitles.length, 1);
   } finally {
     await new Promise((resolve) => server.close(resolve));
     mock.restore();

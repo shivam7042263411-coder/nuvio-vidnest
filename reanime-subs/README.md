@@ -49,7 +49,7 @@ On a TV box pointing at your computer, use the computer's LAN IP, e.g. `http://1
 1. Reads the id Nuvio passes: `kitsu:11:45`, `mal:21:1161`, `anilist:176496:1`, `anidb:…`, `tmdb:127532:2:1`, `tvdb:…`, `tt21209876:2:1`.
 2. Maps it to an AniList id with [ani.zip](https://api.ani.zip) (ARM as fallback), because Reanime's player endpoint is keyed by AniList id.
 3. Asks Reanime: `GET /api/flix/<anilistId>/<episode>?mal=<malId>` and follows each `flixcloud.cc/e/<aid>` embed.
-4. Returns only `.ass`/`.ssa` tracks. Reanime also lists `.srt` and `.sup`; those are dropped.
+4. Returns only English `.ass`/`.ssa` **full-dialogue** tracks, with Reanime's `default:true` track first. Reanime also lists `.srt`/`.sup`, other languages, and signs-only/forced/honorific tracks; those are dropped because a player that auto-picks one shows only OP/ED text at odd moments — which reads as "out of sync".
 
 TMDB shows put every anime season behind one show id, while Reanime keys each season separately, so a season above 1 is walked through AniList's SEQUEL relations.
 
@@ -63,5 +63,6 @@ TMDB shows put every anime season behind one show id, while Reanime keys each se
 ## Limits
 
 - Reanime must carry the title. Nothing is returned for a show it does not host.
-- Only English tracks are common on Reanime; other languages appear when the source file has them (detected from the track label).
+- Only English tracks are returned. Reanime marks the canonical full track `default:true`; it is listed first.
+- A small constant offset can still appear when Reanime's subtitle release differs from the video release you play (TV vs BluRay, different encode). Several English entries are returned when Reanime has them, so try the next one — the mismatched release is the cause, not the addon.
 - A multi-season show that AniList does not chain by SEQUEL relations may resolve to the wrong season.
