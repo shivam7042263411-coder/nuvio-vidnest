@@ -6,7 +6,34 @@ ASS/SSA subtitles from [Reanime.cz](https://reanime.cz) for anime episodes, deli
 
 Nuvio's JS plugin API is video-only: every `getStreams` result needs a video `url`, and an entry without one is dropped. Nuvio's subtitle-only path is the Stremio addon protocol (`/subtitles/{type}/{id}.json`), which it reads through `SubtitleRepository`. This folder is that addon.
 
-## Run
+## Install with no device running
+
+Deploy the folder to a free serverless host. The code is a standard `fetch` handler, so it runs on Cloudflare Workers and Deno Deploy unchanged.
+
+### Cloudflare Workers (recommended, free, permanent URL)
+
+1. The repo is already on GitHub (`shivam7042263411-coder/nuvio-vidnest`).
+2. Cloudflare dashboard → **Workers & Pages** → **Create** → **Workers** → **Connect to Git**.
+3. Select the `nuvio-vidnest` repo.
+4. Set **Root directory** to `reanime-subs`.
+5. Leave the build command empty; set the deploy command to `npx wrangler deploy`.
+6. Deploy. The URL is `https://reanime-subs.<your-subdomain>.workers.dev`.
+
+Then add this in Nuvio → Addons:
+
+```
+https://reanime-subs.<your-subdomain>.workers.dev/manifest.json
+```
+
+`wrangler.toml` is already in this folder, so no extra config is needed.
+
+### Deno Deploy (alternative)
+
+1. [dash.deno.com](https://dash.deno.com) → **New Project** → **Deploy from GitHub**.
+2. Pick the repo and set the entrypoint to `reanime-subs/worker.js`.
+3. Deploy and add `https://<project>.deno.dev/manifest.json` in Nuvio.
+
+## Run locally
 
 ```bash
 node reanime-subs/index.js          # http://localhost:7000/manifest.json
@@ -15,9 +42,7 @@ PORT=8080 node reanime-subs/index.js
 
 Node 18+ is required (global `fetch`). No dependencies.
 
-## Install in Nuvio
-
-Add `http://<host>:7000/manifest.json` as an addon. On a TV box pointing at your computer, use the computer's LAN IP, e.g. `http://192.168.1.20:7000/manifest.json`. To use it away from home, deploy the folder to any Node host (Render, Railway, Fly.io, a VPS).
+On a TV box pointing at your computer, use the computer's LAN IP, e.g. `http://192.168.1.20:7000/manifest.json`. Note macOS reserves port 7000 for AirPlay; use `PORT=7077` if it is taken.
 
 ## What it does
 
@@ -27,6 +52,13 @@ Add `http://<host>:7000/manifest.json` as an addon. On a TV box pointing at your
 4. Returns only `.ass`/`.ssa` tracks. Reanime also lists `.srt` and `.sup`; those are dropped.
 
 TMDB shows put every anime season behind one show id, while Reanime keys each season separately, so a season above 1 is walked through AniList's SEQUEL relations.
+
+## Files
+
+- `core.js` — protocol logic and the fetch handler
+- `index.js` — Node adapter (`node:http`)
+- `worker.js` — Cloudflare Workers / Deno Deploy entry
+- `wrangler.toml` — Cloudflare config
 
 ## Limits
 

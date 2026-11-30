@@ -1,12 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createRequire } from "node:module";
 import http from "node:http";
 
-const require = createRequire(import.meta.url);
-const { getSubtitles, parseId, parseSubtitleTracks, languageCode, createServer, MANIFEST } = require(
-  "../reanime-subs/index.js"
+const { getSubtitles, parseId, parseSubtitleTracks, languageCode, MANIFEST } = await import(
+  "../reanime-subs/core.js"
 );
+const { createServer } = await import("../reanime-subs/index.js");
 
 function json(value, status = 200) {
   return new Response(JSON.stringify(value), { status, headers: { "content-type": "application/json" } });
