@@ -35,6 +35,7 @@
  */
 
 import { normalizeAss } from "./normalize.js";
+import { embedAssFont } from "./font.js";
 
 const REANIME = "https://reanime.cz";
 const ANIZIP = "https://api.ani.zip/mappings";
@@ -367,15 +368,15 @@ function json(value, status = 200) {
 }
 
 // /sub/<url-encoded subtitle url>.ass — fetch the upstream file, rewrite its
-// geometry, and return it. Only the subtitle CDN may be fetched, so the Worker
-// cannot be used as an open proxy.
+// geometry, embed the dialogue font, and return it. Only the subtitle CDN may
+// be fetched, so the Worker cannot be used as an open proxy.
 async function subtitleResponse(pathname) {
   try {
     const upstream = decodeURIComponent(pathname.slice("/sub/".length).replace(/\.(ass|ssa)$/i, ""));
     const target = new URL(upstream);
     if (!ALLOWED_SUB_HOST.test(target.hostname)) return new Response("", { status: 400 });
     const text = await request(upstream, {}, SUB_TIMEOUT_MS);
-    return new Response(normalizeAss(text), {
+    return new Response(embedAssFont(normalizeAss(text)), {
       headers: {
         "Content-Type": "text/plain; charset=utf-8",
         "Access-Control-Allow-Origin": "*",

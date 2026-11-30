@@ -60,14 +60,16 @@ Releases bake their own resolution, font, size and per-line `\pos` into each `.a
 
 | Setting | Value at 1080p | Meaning |
 |---|---|---|
-| Position | `MarginV 60` | bottom-anchored, same as SubsPlease |
-| Size | `Fontsize 80` | SubsPlease is ~72; nudged up for TV viewing |
-| Font | `Roboto` | the Android TV system font Nuvio's mpv path uses |
-| Style | white, black outline 3, bold | consistent across releases |
+| Position | `MarginV 60` | bottom-anchored, same as the releases |
+| Size | `Fontsize 80` | the releases use 72–78; nudged up for TV viewing |
+| Font | `Gandhi Sans` (embedded) | the face the releases are styled in |
+| Style | white, black outline 4, bold, no shadow | same as the releases |
 
 Per-line font, colour, border and shadow tags are stripped from dialogue so the fixed look wins; emphasis (`\b` / `\i`), karaoke timing and fades are kept. Signs, OP/ED and on-screen text are left untouched — they are pinned to picture elements. Drawings (`\p`) are also skipped.
 
-**Font caveat:** the source files do not embed their fonts (they name `Gandhi Sans`, `IM FELL English`, …), so any name the TV does not have silently falls back to the player's default. `Roboto` is the only name guaranteed to resolve on Android TV. To use a custom font reliably, import it in Nuvio's subtitle font settings and turn `Customize ASS/SSA styling` on — but that override also takes back position control.
+**The font ships with the track.** The source files only *name* `Gandhi Sans`; they do not carry it, so a device without it silently substituted another face. `font.js` embeds the real OTF in the `[Fonts]` section of every normalized file, in the same encoding Aegisub uses, so dialogue renders identically on a TV, a phone and a desktop. It adds ~140 KB to each track once, and the response is cached for 24h. The font licence allows redistribution and embedding. mpv/libass use embedded fonts by default (`--use-embedded-fonts`), and Nuvio leaves `sub-ass-override` at `no`, so nothing overrides the embedded style.
+
+Nuvio's `Customize ASS/SSA styling` must stay **off** — turning it on forces its own font, size and margins over the embedded style.
 
 To change any of it, edit these two objects at the top of `normalize.js` and redeploy:
 
@@ -78,25 +80,26 @@ export const GEOMETRY = {
 };
 
 export const DIALOGUE_STYLE = {
-  Fontname: "Roboto",
+  Fontname: "Gandhi Sans",
   Bold: "-1",             // "-1" bold, "0" normal
   Italic: "0",
   PrimaryColour: "&H00FFFFFF",   // white text
   OutlineColour: "&H00000000",   // black outline
-  BackColour: "&H80000000",      // shadow
+  BackColour: "&H80000000",      // shadow colour (unused: Shadow is 0)
   BorderStyle: "1",
-  Outline: "3",           // border thickness
+  Outline: "4",           // border thickness
   Shadow: "0",
   Spacing: "0"
 };
 ```
 
-Set any key to `null` to keep whatever the release shipped for that field.
+Set any key to `null` to keep whatever the release shipped for that field. `Fontname` must stay `Gandhi Sans` while the embedded face is the only one shipped; any other name falls back to the device default, which is the old inconsistency.
 
 ## Files
 
 - `core.js` — protocol logic and the fetch handler
 - `normalize.js` — fixed dialogue geometry (position/size), signs untouched
+- `font.js` — the embedded dialogue font (Gandhi Sans)
 - `index.js` — Node adapter (`node:http`)
 - `worker.js` — Cloudflare Workers / Deno Deploy entry
 - `wrangler.toml` — Cloudflare config

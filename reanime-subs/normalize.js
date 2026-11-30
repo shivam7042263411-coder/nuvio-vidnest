@@ -7,11 +7,14 @@
  * fixed look, expressed as a fraction of PlayResY so it is resolution
  * independent.
  *
- * Position copies SubsPlease: bottom-anchored ~60px at 1080p.
- * Size is nudged up for TV viewing: ~80px at 1080p (SubsPlease is ~72px).
+ * Position copies the source releases (SubsPlease-style): bottom-anchored
+ * ~60px at 1080p. Size is nudged up for TV viewing: ~80px at 1080p.
  *
  * Signs / OP / ED / on-screen text are left untouched: they are pinned to
  * picture elements and must not be dragged to the dialogue line.
+ *
+ * The dialogue face is embedded by font.js, so the look does not depend on
+ * which fonts the player's device happens to have.
  */
 
 export const GEOMETRY = {
@@ -20,19 +23,19 @@ export const GEOMETRY = {
 };
 
 // Dialogue look applied to every stream; `null` keeps what the release shipped.
-// The source files do not embed their fonts (they name "Gandhi Sans" and
-// friends), so an arbitrary name silently falls back to the player's default.
-// "Roboto" is the Android TV system font and what Nuvio's own mpv path sets as
-// `sub-font`, so it always resolves. Bold reads better from a couch.
+// These are the metrics the releases themselves use (Gandhi Sans, white, thick
+// black outline, no shadow, bottom-centred) rather than a player default, so an
+// episode looks like the release it came from. The bold face is the one the
+// source ships and embeds, hence Bold -1.
 export const DIALOGUE_STYLE = {
-  Fontname: "Roboto",
+  Fontname: "Gandhi Sans",
   Bold: "-1",
   Italic: "0",
   PrimaryColour: "&H00FFFFFF",
   OutlineColour: "&H00000000",
   BackColour: "&H80000000",
   BorderStyle: "1",
-  Outline: "3",
+  Outline: "4",
   Shadow: "0",
   Spacing: "0"
 };

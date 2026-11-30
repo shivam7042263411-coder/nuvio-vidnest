@@ -7,6 +7,7 @@ const { getSubtitles, parseId, parseSubtitleTracks, languageCode, MANIFEST, hand
 );
 const { createServer } = await import("../reanime-subs/index.js");
 const { normalizeAss } = await import("../reanime-subs/normalize.js");
+const { embedAssFont, FONT_NAME } = await import("../reanime-subs/font.js");
 
 function json(value, status = 200) {
   return new Response(JSON.stringify(value), { status, headers: { "content-type": "application/json" } });
@@ -261,10 +262,10 @@ test("normalizes dialogue to a fixed size and bottom position, leaving signs alo
   const out = normalizeAss(ASS_SAMPLE);
 
   const defaultStyle = out.split("\n").find((line) => line.startsWith("Style: Default,"));
-  // Roboto, 80px, white on black outline, bold, bottom-anchored MarginV 60.
+  // Gandhi Sans, 80px, white on a 4px black outline, bold, bottom-anchored.
   assert.equal(
     defaultStyle,
-    "Style: Default,Roboto,80,&H00FFFFFF,&H000000FF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,3,0,2,10,10,60,1"
+    "Style: Default,Gandhi Sans,80,&H00FFFFFF,&H000000FF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,4,0,2,10,10,60,1"
   );
 
   const opStyle = out.split("\n").find((line) => line.startsWith("Style: OP - ENG,"));
@@ -299,7 +300,39 @@ test("style fields follow the file's Format order, not fixed columns", () => {
   ].join("\n");
 
   const fields = normalizeAss(reordered).split("\n").find((l) => l.startsWith("Style: ")).split(",");
-  assert.deepEqual(fields, ["Style: Default", "80", "Roboto", "60", "2"]);
+  assert.deepEqual(fields, ["Style: Default", "80", "Gandhi Sans", "60", "2"]);
+});
+
+// libass reads the [Fonts] blob as base64 with the 6-bit alphabet shifted to
+// ASCII 33..96 and no line-length prefix (ass.c decode_chars). Decoding it here
+// proves the embedded face is a real font of the family the styles name.
+function decodeEmbeddedFont(text) {
+  const section = text.split("\n[Fonts]\n")[1] || "";
+  // Drop the "fontname:" line, then concatenate the data lines the way libass does.
+  const body = section.split("\n").slice(1).join("").replace(/\s/g, "");
+  const out = [];
+  for (let i = 0; i < body.length; i += 4) {
+    const group = body.slice(i, i + 4);
+    let value = 0;
+    for (let k = 0; k < group.length; k++) value |= (group.charCodeAt(k) - 33) << (6 * (3 - k));
+    out.push((value >> 16) & 0xff);
+    if (group.length >= 3) out.push((value >> 8) & 0xff);
+    if (group.length >= 4) out.push(value & 0xff);
+  }
+  return Buffer.from(out);
+}
+
+test("embeds the dialogue font so the fixed style renders on any device", () => {
+  const text = embedAssFont("x");
+  assert.ok(text.startsWith("x\n[Fonts]\nfontname: " + FONT_NAME + "\n"));
+
+  const font = decodeEmbeddedFont(text);
+  assert.equal(font.subarray(0, 4).toString("latin1"), "OTTO", "embedded data is an OpenType/CFF font");
+  assert.equal(font.length, 106728, "the whole font is embedded, not a fragment");
+  assert.ok(
+    font.includes(Buffer.from("Gandhi Sans", "utf16le").swap16()),
+    "the embedded face's family name matches the style's Fontname"
+  );
 });
 
 test("reanime urls are served through the /sub proxy when an origin is known", async () => {
@@ -333,9 +366,11 @@ test("the /sub route proxies and normalizes an upstream .ass", async () => {
     const response = await handleRequest(new Request("https://addon.test" + path));
     assert.equal(response.status, 200);
     const body = await response.text();
-    assert.ok(body.includes("Style: Default,Roboto,80,"));
+    assert.ok(body.includes("Style: Default,Gandhi Sans,80,"));
     assert.ok(body.includes("Hello there"));
     assert.ok(!body.includes("\\pos(960,999)"));
+    assert.ok(body.includes("\n[Fonts]\nfontname: " + FONT_NAME + "\n"), "the font ships with the track");
+    assert.equal(decodeEmbeddedFont(body).length, 106728);
   } finally {
     mock.restore();
   }
