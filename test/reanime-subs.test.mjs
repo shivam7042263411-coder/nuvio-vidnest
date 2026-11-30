@@ -332,3 +332,45 @@ test("the /sub route refuses hosts other than the subtitle CDN", async () => {
     mock.restore();
   }
 });
+
+test("the /hls/master relay swaps the chosen renditions for relay urls", async () => {
+  const audioUri = "https://enc-dec.app/api/parse-flixcloud?url=x%2Fnative.m3u8";
+  const audio = '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",LANGUAGE="jpn",NAME="Native",DEFAULT=YES,URI="' + audioUri + '"';
+  const video = '#EXT-X-STREAM-INF:BANDWIDTH=5184,RESOLUTION=1920x1080,AUDIO="audio",CODECS="avc1.64001f,mp4a.40.2"';
+  const variant = "https://enc-dec.app/api/parse-flixcloud?url=x%2Fvideo.m3u8";
+  const query = "?m=" + encodeURIComponent(audio) + "&s=" + encodeURIComponent(video) + "&v=" + encodeURIComponent(variant);
+
+  const response = await handleRequest(new Request("https://addon.test/hls/master" + query));
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get("content-type"), "application/vnd.apple.mpegurl");
+
+  const body = await response.text();
+  const lines = body.split("\n");
+  assert.equal(lines[0], "#EXTM3U");
+  assert.ok(lines.includes(video));
+  assert.ok(body.includes('URI="https://addon.test/hls/pl?u=' + encodeURIComponent(audioUri) + '"'));
+  assert.equal(lines[lines.length - 1], "https://addon.test/hls/pl?u=" + encodeURIComponent(variant));
+});
+
+test("the /hls/pl relay resolves flixcloud's relative key against its own url", async () => {
+  const playlist = [
+    "#EXTM3U",
+    '#EXT-X-KEY:METHOD=AES-128,URI="key.bin",IV=0x01',
+    "#EXT-X-VERSION:6",
+    "#EXTINF:6.0,",
+    "https://cdn.example/seg-0.png"
+  ].join("\n");
+  const inner = "https://fetch9.flixcloud.cc/_v7/abc/video.m3u8";
+  const parse = "https://enc-dec.app/api/parse-flixcloud?url=" + encodeURIComponent(inner) + "&w_payload=wp";
+  const mock = mockFetch([{ match: "enc-dec.app/api/parse-flixcloud", response: () => new Response(playlist, { status: 200 }) }]);
+
+  try {
+    const response = await handleRequest(new Request("https://addon.test/hls/pl?u=" + encodeURIComponent(parse)));
+    assert.equal(response.status, 200);
+    const body = await response.text();
+    assert.ok(body.includes('URI="https://fetch9.flixcloud.cc/_v7/abc/key.bin"'));
+    assert.ok(body.includes("https://cdn.example/seg-0.png"));
+  } finally {
+    mock.restore();
+  }
+});

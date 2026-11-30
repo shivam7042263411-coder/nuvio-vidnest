@@ -387,11 +387,79 @@ async function subtitleResponse(pathname) {
   }
 }
 
+// ---------------------------------------------------------------------------
+// HLS relay for the Reanime streaming plugin.
+//
+// flixcloud playlists name their AES key as a relative `URI="key.bin"`, which a
+// player resolves against the parse URL's host (enc-dec.app) and 404s. A data:
+// playlist is not an option either: mpv treats `data:` as a file path, and
+// ffmpeg skips AES for `data://`. So the two small playlists are served from
+// here with every relative URI resolved against the real flixcloud url; the
+// segments stay on the CDN and the player fetches them with the Referer header
+// the plugin returns.
+// ---------------------------------------------------------------------------
+
+const HLS_HEADERS = {
+  "Content-Type": "application/vnd.apple.mpegurl",
+  "Access-Control-Allow-Origin": "*",
+  "Cache-Control": "no-store"
+};
+
+// The parse URL wraps the real flixcloud url in `?url=`. A relative URI in its
+// playlist (only ever `key.bin`) belongs to that url's directory, not enc-dec.app.
+function flixUrl(parseUrl) {
+  const inner = new URL(parseUrl).searchParams.get("url");
+  if (!inner) throw new Error("parse url has no url parameter");
+  return inner;
+}
+
+function resolvePlaylist(text, base) {
+  return text
+    .split(/\r?\n/)
+    .map((line) => {
+      if (line.startsWith("#EXT-X-KEY") || line.startsWith("#EXT-X-MAP")) {
+        return line.replace(/URI="([^"]*)"/, (_, uri) => 'URI="' + new URL(uri, base).href + '"');
+      }
+      return line && line[0] !== "#" ? new URL(line, base).href : line;
+    })
+    .join("\n");
+}
+
+async function hlsPlaylist(url) {
+  try {
+    const parseUrl = url.searchParams.get("u");
+    if (!parseUrl) return new Response("", { status: 400 });
+    const base = flixUrl(parseUrl);
+    const text = await request(parseUrl, { headers: { "User-Agent": UA } });
+    if (!text.startsWith("#EXTM3U")) throw new Error("playlist not plain");
+    return new Response(resolvePlaylist(text, base), { headers: HLS_HEADERS });
+  } catch (e) {
+    return new Response("", { status: 502 });
+  }
+}
+
+// The plugin picks the 1080p video rendition and the Japanese audio rendition,
+// and passes their master lines through unchanged, so the choice stays in one
+// place. Only their URIs are swapped for relays.
+function hlsMaster(url) {
+  const audio = url.searchParams.get("m") || "";
+  const video = url.searchParams.get("s") || "";
+  const variant = url.searchParams.get("v") || "";
+  const audioUri = /URI="([^"]*)"/.exec(audio);
+  if (!audioUri || !video || !variant) return new Response("", { status: 400 });
+  const relay = (u) => url.origin + "/hls/pl?u=" + encodeURIComponent(u);
+  const audioLine = audio.replace(/URI="[^"]*"/, 'URI="' + relay(audioUri[1]) + '"');
+  const body = ["#EXTM3U", "#EXT-X-VERSION:3", audioLine, video, relay(variant)].join("\n");
+  return new Response(body, { headers: HLS_HEADERS });
+}
+
 // Web-standard request handler: Node, Cloudflare Workers and Deno Deploy all
 // use it unchanged.
 export async function handleRequest(request) {
   try {
     const url = new URL(request.url);
+    if (url.pathname === "/hls/master") return hlsMaster(url);
+    if (url.pathname === "/hls/pl") return hlsPlaylist(url);
     if (url.pathname === "/manifest.json") return json(MANIFEST);
     if (url.pathname === "/" || url.pathname === "/health") {
       return json({ ok: true, addon: MANIFEST.name });
