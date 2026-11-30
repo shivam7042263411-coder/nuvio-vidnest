@@ -50,12 +50,34 @@ On a TV box pointing at your computer, use the computer's LAN IP, e.g. `http://1
 2. Maps it to an AniList id with [ani.zip](https://api.ani.zip) (ARM as fallback), because Reanime's player endpoint is keyed by AniList id.
 3. Asks Reanime: `GET /api/flix/<anilistId>/<episode>?mal=<malId>` and follows each `flixcloud.cc/e/<aid>` embed.
 4. Returns only English `.ass`/`.ssa` **full-dialogue** tracks, with Reanime's `default:true` track first. Reanime also lists `.srt`/`.sup`, other languages, and signs-only/forced/honorific tracks; those are dropped because a player that auto-picks one shows only OP/ED text at odd moments — which reads as "out of sync".
+5. Serves each file through `/sub/<encoded>.ass`, which rewrites its geometry so every stream looks identical (see below).
 
 TMDB shows put every anime season behind one show id, while Reanime keys each season separately, so a season above 1 is walked through AniList's SEQUEL relations.
+
+## Fixed size and position
+
+Releases bake their own resolution, font size and per-line `\pos` into each `.ass`, so without help the same episode renders at a different height and size on every stream. `normalize.js` rewrites **dialogue** to one fixed geometry, measured against `PlayResY` so it is resolution independent:
+
+| Setting | Value at 1080p | Meaning |
+|---|---|---|
+| Position | `MarginV 60` | bottom-anchored, same as SubsPlease |
+| Size | `Fontsize 80` | SubsPlease is ~72; nudged up for TV viewing |
+
+Signs, OP/ED and on-screen text are left untouched — they are pinned to picture elements. Drawings (`\p`) are also skipped.
+
+To change it, edit `GEOMETRY` at the top of `normalize.js` and redeploy:
+
+```js
+export const GEOMETRY = {
+  fontRatio: 80 / 1080,   // bigger number = bigger text
+  marginRatio: 60 / 1080  // bigger number = higher up the screen
+};
+```
 
 ## Files
 
 - `core.js` — protocol logic and the fetch handler
+- `normalize.js` — fixed dialogue geometry (position/size), signs untouched
 - `index.js` — Node adapter (`node:http`)
 - `worker.js` — Cloudflare Workers / Deno Deploy entry
 - `wrangler.toml` — Cloudflare config

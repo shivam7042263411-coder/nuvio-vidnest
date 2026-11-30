@@ -2,10 +2,11 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
 
-const { getSubtitles, parseId, parseSubtitleTracks, languageCode, MANIFEST } = await import(
+const { getSubtitles, parseId, parseSubtitleTracks, languageCode, MANIFEST, handleRequest } = await import(
   "../reanime-subs/core.js"
 );
 const { createServer } = await import("../reanime-subs/index.js");
+const { normalizeAss } = await import("../reanime-subs/normalize.js");
 
 function json(value, status = 200) {
   return new Response(JSON.stringify(value), { status, headers: { "content-type": "application/json" } });
@@ -236,6 +237,98 @@ test("serves the manifest and the subtitle route", async () => {
     assert.equal(JSON.parse(response.body).subtitles.length, 1);
   } finally {
     await new Promise((resolve) => server.close(resolve));
+    mock.restore();
+  }
+});
+
+const ASS_SAMPLE = [
+  "[Script Info]",
+  "PlayResX: 1920",
+  "PlayResY: 1080",
+  "[V4+ Styles]",
+  "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
+  "Style: Default,Arial,72,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,2,0,2,10,10,10,1",
+  "Style: OP - ENG,Arial,72,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,2,0,8,10,10,10,1",
+  "Style: ED_Eng,Arial,32,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,2,0,8,10,10,10,1",
+  "[Events]",
+  "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
+  "Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,{\\an5\\pos(960,999)\\fs72}Hello there",
+  "Dialogue: 0,0:00:01.00,0:00:02.00,OP - ENG,,0,0,0,,{\\an8\\pos(960,100)}Title",
+  "Dialogue: 0,0:00:03.00,0:00:04.00,ED_Eng,,0,0,0,,{\\pos(480,200)}Ending"
+].join("\n");
+
+test("normalizes dialogue to a fixed size and bottom position, leaving signs alone", () => {
+  const out = normalizeAss(ASS_SAMPLE);
+
+  const defaultStyle = out.split("\n").find((line) => line.startsWith("Style: Default,"));
+  // Fontsize 80 at 1080p, Alignment 2 (bottom), MarginV 60 (SubsPlease position).
+  assert.match(defaultStyle, /^Style: Default,Arial,80,/);
+  assert.match(defaultStyle, /,2,10,10,60,1$/);
+
+  const opStyle = out.split("\n").find((line) => line.startsWith("Style: OP - ENG,"));
+  assert.match(opStyle, /^Style: OP - ENG,Arial,72,/);
+  assert.match(opStyle, /,8,10,10,10,1$/);
+
+  const dialogue = out.split("\n").find((line) => line.includes("Hello there"));
+  assert.ok(!dialogue.includes("\\pos"), "dialogue position tag removed");
+  assert.ok(!dialogue.includes("\\an"), "dialogue alignment tag removed");
+  assert.ok(!dialogue.includes("\\fs"), "dialogue font-size tag removed");
+
+  const sign = out.split("\n").find((line) => line.includes("Title"));
+  assert.ok(sign.includes("\\an8\\pos(960,100)"), "sign line keeps its own position");
+
+  const edStyle = out.split("\n").find((line) => line.startsWith("Style: ED_Eng,"));
+  assert.match(edStyle, /^Style: ED_Eng,Arial,32,/, "ED_Eng is treated as a sign, not dialogue");
+  const edLine = out.split("\n").find((line) => line.includes("Ending"));
+  assert.ok(edLine.includes("\\pos(480,200)"), "ED line keeps its own position");
+});
+
+test("reanime urls are served through the /sub proxy when an origin is known", async () => {
+  const mock = mockFetch([
+    { match: "api.ani.zip", response: () => json({ mappings: { anilist_id: 176496, mal_id: 58567 } }) },
+    {
+      match: "reanime.cz/api/flix/176496/1",
+      response: () => json({ success: true, servers: [{ dataLink: "https://flixcloud.cc/e/xyz?v=1" }] })
+    },
+    { match: "flixcloud.cc/e/xyz", response: () => embed(ASS_TRACKS) }
+  ]);
+
+  try {
+    const subtitles = await getSubtitles("series", "kitsu:48671:1", "https://addon.test");
+    assert.equal(subtitles.length, 1);
+    assert.ok(subtitles[0].url.startsWith("https://addon.test/sub/"));
+    assert.ok(subtitles[0].url.endsWith(".ass"));
+    const encoded = subtitles[0].url.slice("https://addon.test/sub/".length, -".ass".length);
+    assert.equal(decodeURIComponent(encoded), ASS_TRACKS[1].url);
+  } finally {
+    mock.restore();
+  }
+});
+
+test("the /sub route proxies and normalizes an upstream .ass", async () => {
+  const upstream = "https://fetch2.subtites4you.com/subtitles/x/x_eng_1.ass";
+  const mock = mockFetch([{ match: upstream, response: () => new Response(ASS_SAMPLE, { status: 200 }) }]);
+
+  try {
+    const path = "/sub/" + encodeURIComponent(upstream) + ".ass";
+    const response = await handleRequest(new Request("https://addon.test" + path));
+    assert.equal(response.status, 200);
+    const body = await response.text();
+    assert.ok(body.includes("Style: Default,Arial,80,"));
+    assert.ok(body.includes("Hello there"));
+    assert.ok(!body.includes("\\pos(960,999)"));
+  } finally {
+    mock.restore();
+  }
+});
+
+test("the /sub route refuses hosts other than the subtitle CDN", async () => {
+  const mock = mockFetch([]);
+  try {
+    const path = "/sub/" + encodeURIComponent("https://evil.example/x.ass") + ".ass";
+    const response = await handleRequest(new Request("https://addon.test" + path));
+    assert.equal(response.status, 400);
+  } finally {
     mock.restore();
   }
 });

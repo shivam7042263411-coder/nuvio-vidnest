@@ -27,8 +27,14 @@
  * 1 is walked through AniList's SEQUEL relations because anime seasons are
  * separate AniList entries behind one TMDB show id.
  *
+ * Geometry: subtitle files are proxied through this addon (`/sub/<encoded>.ass`)
+ * so every release is rewritten to one fixed position and size before Nuvio
+ * renders it. See normalize.js.
+ *
  * No dependencies: global fetch, AbortController, URL and Response only.
  */
+
+import { normalizeAss } from "./normalize.js";
 
 const REANIME = "https://reanime.cz";
 const ANIZIP = "https://api.ani.zip/mappings";
@@ -54,6 +60,13 @@ const PAGE_HEADERS = {
 // Nuvio abandons a subtitle addon after 20s; each hop gets 6s so a dead host
 // fails fast instead of starving the others.
 const TIMEOUT_MS = 6000;
+// The subtitle body is fetched on its own request (Nuvio's 20s addon timeout
+// does not apply), so it can afford a little longer for large .ass files.
+const SUB_TIMEOUT_MS = 15000;
+
+// The proxy only ever fetches the subtitle CDN; an open proxy would let anyone
+// route arbitrary traffic through the Worker.
+const ALLOWED_SUB_HOST = /(^|\.)subtites4you\.com$/i;
 
 export const MANIFEST = {
   id: "cz.reanime.subtitles",
@@ -102,9 +115,9 @@ const LANGUAGE_CODES = {
   chinese: "zh"
 };
 
-function request(url, options) {
+function request(url, options, timeoutMs = TIMEOUT_MS) {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   return fetch(url, Object.assign({}, options, { signal: controller.signal }))
     .then((response) => {
       if (!response.ok) throw new Error("HTTP " + response.status + " for " + url);
@@ -285,7 +298,7 @@ function shortHash(text) {
   return (hash >>> 0).toString(16);
 }
 
-export async function getSubtitles(mediaType, rawId) {
+export async function getSubtitles(mediaType, rawId, origin = "") {
   const parsed = parseId(rawId);
   if (!parsed) return [];
 
@@ -329,12 +342,17 @@ export async function getSubtitles(mediaType, rawId) {
   // player's auto-pick is the one that lines up.
   chosen.sort((a, b) => Number(b.isDefault) - Number(a.isDefault));
 
-  return chosen.map((track) => ({
-    id: "reanime-" + shortHash(track.url),
-    url: track.url,
-    lang: languageCode(track.language),
-    label: track.language || "Reanime"
-  }));
+  return chosen.map((track) => {
+    const ext = /\.ssa$/i.test(String(track.url).split("?")[0]) ? ".ssa" : ".ass";
+    return {
+      id: "reanime-" + shortHash(track.url),
+      // Served through this addon so normalizeAss() can fix position and size
+      // before the player renders it.
+      url: origin ? origin + "/sub/" + encodeURIComponent(track.url) + ext : track.url,
+      lang: languageCode(track.language),
+      label: track.language || "Reanime"
+    };
+  });
 }
 
 function json(value, status = 200) {
@@ -348,6 +366,27 @@ function json(value, status = 200) {
   });
 }
 
+// /sub/<url-encoded subtitle url>.ass — fetch the upstream file, rewrite its
+// geometry, and return it. Only the subtitle CDN may be fetched, so the Worker
+// cannot be used as an open proxy.
+async function subtitleResponse(pathname) {
+  try {
+    const upstream = decodeURIComponent(pathname.slice("/sub/".length).replace(/\.(ass|ssa)$/i, ""));
+    const target = new URL(upstream);
+    if (!ALLOWED_SUB_HOST.test(target.hostname)) return new Response("", { status: 400 });
+    const text = await request(upstream, {}, SUB_TIMEOUT_MS);
+    return new Response(normalizeAss(text), {
+      headers: {
+        "Content-Type": "text/plain; charset=utf-8",
+        "Access-Control-Allow-Origin": "*",
+        "Cache-Control": "public, max-age=86400"
+      }
+    });
+  } catch (e) {
+    return new Response("", { status: 502 });
+  }
+}
+
 // Web-standard request handler: Node, Cloudflare Workers and Deno Deploy all
 // use it unchanged.
 export async function handleRequest(request) {
@@ -357,6 +396,7 @@ export async function handleRequest(request) {
     if (url.pathname === "/" || url.pathname === "/health") {
       return json({ ok: true, addon: MANIFEST.name });
     }
+    if (url.pathname.startsWith("/sub/")) return subtitleResponse(url.pathname);
 
     // /subtitles/<type>/<id>.json and /subtitles/<type>/<id>/<extra>.json
     const match = /^\/subtitles\/([^/]+)\/(.+)\.json$/.exec(url.pathname);
@@ -364,7 +404,7 @@ export async function handleRequest(request) {
 
     const type = decodeURIComponent(match[1]);
     const id = decodeURIComponent(match[2].split("/")[0]);
-    return json({ subtitles: await getSubtitles(type, id) });
+    return json({ subtitles: await getSubtitles(type, id, url.origin) });
   } catch (e) {
     // A subtitle addon must always answer, even on bad input.
     return json({ subtitles: [] });
