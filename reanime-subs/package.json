@@ -1,0 +1,13 @@
+{
+  "name": "reanime-subs",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Stremio/Nuvio subtitle addon for Reanime.cz .ass/.ssa subtitles",
+  "main": "index.js",
+  "scripts": {
+    "start": "node index.js"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
