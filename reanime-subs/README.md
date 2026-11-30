@@ -54,25 +54,44 @@ On a TV box pointing at your computer, use the computer's LAN IP, e.g. `http://1
 
 TMDB shows put every anime season behind one show id, while Reanime keys each season separately, so a season above 1 is walked through AniList's SEQUEL relations.
 
-## Fixed size and position
+## Fixed size, position, font and style
 
-Releases bake their own resolution, font size and per-line `\pos` into each `.ass`, so without help the same episode renders at a different height and size on every stream. `normalize.js` rewrites **dialogue** to one fixed geometry, measured against `PlayResY` so it is resolution independent:
+Releases bake their own resolution, font, size and per-line `\pos` into each `.ass`, so without help the same episode renders at a different height, size and typeface on every stream. `normalize.js` rewrites **dialogue** to one fixed look, measured against `PlayResY` so it is resolution independent:
 
 | Setting | Value at 1080p | Meaning |
 |---|---|---|
 | Position | `MarginV 60` | bottom-anchored, same as SubsPlease |
 | Size | `Fontsize 80` | SubsPlease is ~72; nudged up for TV viewing |
+| Font | `Roboto` | the Android TV system font Nuvio's mpv path uses |
+| Style | white, black outline 3, bold | consistent across releases |
 
-Signs, OP/ED and on-screen text are left untouched — they are pinned to picture elements. Drawings (`\p`) are also skipped.
+Per-line font, colour, border and shadow tags are stripped from dialogue so the fixed look wins; emphasis (`\b` / `\i`), karaoke timing and fades are kept. Signs, OP/ED and on-screen text are left untouched — they are pinned to picture elements. Drawings (`\p`) are also skipped.
 
-To change it, edit `GEOMETRY` at the top of `normalize.js` and redeploy:
+**Font caveat:** the source files do not embed their fonts (they name `Gandhi Sans`, `IM FELL English`, …), so any name the TV does not have silently falls back to the player's default. `Roboto` is the only name guaranteed to resolve on Android TV. To use a custom font reliably, import it in Nuvio's subtitle font settings and turn `Customize ASS/SSA styling` on — but that override also takes back position control.
+
+To change any of it, edit these two objects at the top of `normalize.js` and redeploy:
 
 ```js
 export const GEOMETRY = {
   fontRatio: 80 / 1080,   // bigger number = bigger text
   marginRatio: 60 / 1080  // bigger number = higher up the screen
 };
+
+export const DIALOGUE_STYLE = {
+  Fontname: "Roboto",
+  Bold: "-1",             // "-1" bold, "0" normal
+  Italic: "0",
+  PrimaryColour: "&H00FFFFFF",   // white text
+  OutlineColour: "&H00000000",   // black outline
+  BackColour: "&H80000000",      // shadow
+  BorderStyle: "1",
+  Outline: "3",           // border thickness
+  Shadow: "0",
+  Spacing: "0"
+};
 ```
+
+Set any key to `null` to keep whatever the release shipped for that field.
 
 ## Files
 

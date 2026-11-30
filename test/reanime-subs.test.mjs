@@ -252,7 +252,7 @@ const ASS_SAMPLE = [
   "Style: ED_Eng,Arial,32,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,2,0,8,10,10,10,1",
   "[Events]",
   "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
-  "Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,{\\an5\\pos(960,999)\\fs72}Hello there",
+  "Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,{\\an5\\pos(960,999)\\fs72\\fnBebas Neue\\c&H00FF00&\\b1}Hello there",
   "Dialogue: 0,0:00:01.00,0:00:02.00,OP - ENG,,0,0,0,,{\\an8\\pos(960,100)}Title",
   "Dialogue: 0,0:00:03.00,0:00:04.00,ED_Eng,,0,0,0,,{\\pos(480,200)}Ending"
 ].join("\n");
@@ -261,9 +261,11 @@ test("normalizes dialogue to a fixed size and bottom position, leaving signs alo
   const out = normalizeAss(ASS_SAMPLE);
 
   const defaultStyle = out.split("\n").find((line) => line.startsWith("Style: Default,"));
-  // Fontsize 80 at 1080p, Alignment 2 (bottom), MarginV 60 (SubsPlease position).
-  assert.match(defaultStyle, /^Style: Default,Arial,80,/);
-  assert.match(defaultStyle, /,2,10,10,60,1$/);
+  // Roboto, 80px, white on black outline, bold, bottom-anchored MarginV 60.
+  assert.equal(
+    defaultStyle,
+    "Style: Default,Roboto,80,&H00FFFFFF,&H000000FF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,3,0,2,10,10,60,1"
+  );
 
   const opStyle = out.split("\n").find((line) => line.startsWith("Style: OP - ENG,"));
   assert.match(opStyle, /^Style: OP - ENG,Arial,72,/);
@@ -273,6 +275,9 @@ test("normalizes dialogue to a fixed size and bottom position, leaving signs alo
   assert.ok(!dialogue.includes("\\pos"), "dialogue position tag removed");
   assert.ok(!dialogue.includes("\\an"), "dialogue alignment tag removed");
   assert.ok(!dialogue.includes("\\fs"), "dialogue font-size tag removed");
+  assert.ok(!dialogue.includes("\\fn"), "dialogue font-family tag removed");
+  assert.ok(!dialogue.includes("\\c&H"), "dialogue colour tag removed");
+  assert.ok(dialogue.includes("\\b1"), "dialogue emphasis is preserved");
 
   const sign = out.split("\n").find((line) => line.includes("Title"));
   assert.ok(sign.includes("\\an8\\pos(960,100)"), "sign line keeps its own position");
@@ -281,6 +286,20 @@ test("normalizes dialogue to a fixed size and bottom position, leaving signs alo
   assert.match(edStyle, /^Style: ED_Eng,Arial,32,/, "ED_Eng is treated as a sign, not dialogue");
   const edLine = out.split("\n").find((line) => line.includes("Ending"));
   assert.ok(edLine.includes("\\pos(480,200)"), "ED line keeps its own position");
+});
+
+test("style fields follow the file's Format order, not fixed columns", () => {
+  const reordered = [
+    "[V4+ Styles]",
+    "Format: Name, Fontsize, Fontname, MarginV, Alignment",
+    "Style: Default,70,Bebas,40,5",
+    "[Events]",
+    "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
+    "Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,Hi"
+  ].join("\n");
+
+  const fields = normalizeAss(reordered).split("\n").find((l) => l.startsWith("Style: ")).split(",");
+  assert.deepEqual(fields, ["Style: Default", "80", "Roboto", "60", "2"]);
 });
 
 test("reanime urls are served through the /sub proxy when an origin is known", async () => {
@@ -314,7 +333,7 @@ test("the /sub route proxies and normalizes an upstream .ass", async () => {
     const response = await handleRequest(new Request("https://addon.test" + path));
     assert.equal(response.status, 200);
     const body = await response.text();
-    assert.ok(body.includes("Style: Default,Arial,80,"));
+    assert.ok(body.includes("Style: Default,Roboto,80,"));
     assert.ok(body.includes("Hello there"));
     assert.ok(!body.includes("\\pos(960,999)"));
   } finally {
