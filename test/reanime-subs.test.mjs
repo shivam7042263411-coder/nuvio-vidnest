@@ -97,7 +97,7 @@ test("falls back to a signs-only English track when it is all Reanime has", asyn
   try {
     const subtitles = await getSubtitles("series", "mal:5:1");
     assert.equal(subtitles.length, 1);
-    assert.equal(subtitles[0].label, "English (Signs & Songs)");
+    assert.equal(subtitles[0].label, "Reanime · English (Signs & Songs)");
   } finally {
     mock.restore();
   }
@@ -125,7 +125,7 @@ test("resolves a kitsu episode and returns only the English full-dialogue track"
     assert.equal(subtitles.length, 1);
     assert.equal(subtitles[0].url, ASS_TRACKS[1].url);
     assert.equal(subtitles[0].lang, "en");
-    assert.equal(subtitles[0].label, "English (Dialogue)");
+    assert.equal(subtitles[0].label, "Reanime · English (Dialogue)");
     assert.ok(/\.ass$/.test(subtitles[0].url));
 
     const flix = mock.calls.find((call) => call.url.includes("/api/flix/"));

@@ -110,6 +110,40 @@ Query strings survive (`.../ep1.ass?token=abc` works), and `.ssa` is handled the
 
 If a provider's track is already styled differently per release, this is what makes it look the same as the rest.
 
+## Sources and labels
+
+Every track is labelled with where it came from:
+
+```
+Reanime · English (Dialogue@Kaizoku)
+Reanime · English (Full Subtitles [9volt])
+Reanime · English (English Full Subs (Disney Restyled))
+```
+
+The part after `·` is the source's own track name, which usually names the group
+that timed it (`Kaizoku`, `9volt`, `EMBER`) or the platform it was restyled from.
+That matters in practice: a Disney-restyled track is timed to the English dub,
+a group track to the Japanese audio.
+
+Only Reanime ships because no other per-episode `.ass` archive is reachable from
+a Worker — checked, not assumed:
+
+| Candidate | Result |
+|---|---|
+| AniList GraphQL (titles) | `403` from Worker IPs |
+| Kitsunekko (Japanese `.ass`) | serves a challenge to Worker IPs |
+| Jimaku (Japanese) | `401` without an API key |
+| Consumet / Anify / amvstr (anime APIs) | gone (451 / dead / spam domain) |
+| AnimeTosho | lists torrents, hosts no subtitle files |
+| jsDelivr mirror of Kitsunekko | `403` (repository too large) |
+| AnimePahe, HiAnime, AnimeKai | `.vtt` inside the stream, or behind a challenge |
+
+To add a source, write a resolver that returns `{ url, lang, label }`, prefix the
+label with the source name, and add its host to `SUBTITLE_HOSTS` in `core.js`.
+Key-based providers (OpenSubtitles, SubDL, Jimaku) can be added the same way
+once a free API key is available; they serve mostly `.srt`, which this addon
+would convert to `.ass`.
+
 ## Files
 
 - `core.js` — protocol logic, the fetch handler and the subtitle-host allowlist

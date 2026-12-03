@@ -306,26 +306,9 @@ function shortHash(text) {
   return (hash >>> 0).toString(16);
 }
 
-export async function getSubtitles(mediaType, rawId, origin = "") {
-  const parsed = parseId(rawId);
-  if (!parsed) return [];
-
-  // An AniList id is already what Reanime keys on; skip the mapping hop.
-  const mapping =
-    parsed.source === "anilist"
-      ? { anilist: Number(parsed.value), mal: 0 }
-      : await mapIds(parsed.source, parsed.value);
-  if (!mapping || !mapping.anilist) return [];
-
-  const anilistId = parsed.season > 1 ? await seasonAnilist(mapping.anilist, parsed.season) : mapping.anilist;
-  const episode = parsed.episode > 0 ? parsed.episode : 1;
-
-  let links;
-  try {
-    links = await playerLinks(anilistId, mapping.mal, episode);
-  } catch (e) {
-    return [];
-  }
+// Reanime: English .ass/.ssa full-dialogue tracks for one episode.
+async function reanimeTracks(anilistId, malId, episode) {
+  const links = await playerLinks(anilistId, malId, episode);
   if (!links.length) return [];
 
   const pages = await Promise.all(
@@ -350,15 +333,40 @@ export async function getSubtitles(mediaType, rawId, origin = "") {
   // player's auto-pick is the one that lines up.
   chosen.sort((a, b) => Number(b.isDefault) - Number(a.isDefault));
 
-  return chosen.map((track) => {
+  return chosen.map((track) => ({
+    url: track.url,
+    lang: languageCode(track.language),
+    label: track.language || "Reanime"
+  }));
+}
+
+export async function getSubtitles(mediaType, rawId, origin = "") {
+  const parsed = parseId(rawId);
+  if (!parsed) return [];
+
+  // An AniList id is already what Reanime keys on; skip the mapping hop.
+  const mapping =
+    parsed.source === "anilist"
+      ? { anilist: Number(parsed.value), mal: 0 }
+      : await mapIds(parsed.source, parsed.value);
+  if (!mapping || !mapping.anilist) return [];
+
+  const anilistId = parsed.season > 1 ? await seasonAnilist(mapping.anilist, parsed.season) : mapping.anilist;
+  const episode = parsed.episode > 0 ? parsed.episode : 1;
+
+  // Reanime is the only source for now; the label below keeps room for more.
+  const tracks = await reanimeTracks(anilistId, mapping.mal, episode).catch(() => []);
+
+  return tracks.map((track) => {
     const ext = /\.ssa$/i.test(String(track.url).split("?")[0]) ? ".ssa" : ".ass";
     return {
       id: "reanime-" + shortHash(track.url),
       // Served through this addon so normalizeAss() can fix position and size
       // before the player renders it.
       url: origin ? origin + "/sub/" + encodeURIComponent(track.url) + ext : track.url,
-      lang: languageCode(track.language),
-      label: track.language || "Reanime"
+      lang: track.lang,
+      // Name the source: other sources may be added beside this one.
+      label: "Reanime · " + track.label
     };
   });
 }
