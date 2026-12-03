@@ -65,9 +65,16 @@ const TIMEOUT_MS = 6000;
 // does not apply), so it can afford a little longer for large .ass files.
 const SUB_TIMEOUT_MS = 15000;
 
-// The proxy only ever fetches the subtitle CDN; an open proxy would let anyone
-// route arbitrary traffic through the Worker.
-const ALLOWED_SUB_HOST = /(^|\.)subtites4you\.com$/i;
+// The proxy fetches whatever .ass/.ssa URL it is given, so it only reaches
+// known subtitle hosts: an open proxy would let anyone route arbitrary traffic
+// through the Worker. Add a provider's host here (subdomains are covered) and
+// redeploy — no other change is needed, /sub/ normalizes any of them.
+const SUBTITLE_HOSTS = ["subtites4you.com"];
+
+function allowedSubHost(hostname) {
+  const host = String(hostname || "").toLowerCase();
+  return SUBTITLE_HOSTS.some((allowed) => host === allowed || host.endsWith("." + allowed));
+}
 
 export const MANIFEST = {
   id: "cz.reanime.subtitles",
@@ -374,7 +381,7 @@ async function subtitleResponse(pathname) {
   try {
     const upstream = decodeURIComponent(pathname.slice("/sub/".length).replace(/\.(ass|ssa)$/i, ""));
     const target = new URL(upstream);
-    if (!ALLOWED_SUB_HOST.test(target.hostname)) return new Response("", { status: 400 });
+    if (!allowedSubHost(target.hostname)) return new Response("", { status: 400 });
     const text = await request(upstream, {}, SUB_TIMEOUT_MS);
     return new Response(embedAssFont(normalizeAss(text)), {
       headers: {

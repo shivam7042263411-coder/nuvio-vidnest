@@ -376,12 +376,31 @@ test("the /sub route proxies and normalizes an upstream .ass", async () => {
   }
 });
 
-test("the /sub route refuses hosts other than the subtitle CDN", async () => {
+test("the /sub route keeps a provider's query string intact", async () => {
+  // Signed/expiring subtitle URLs carry a query string; the .ass extension the
+  // addon appends must be stripped without touching it.
+  const upstream = "https://fetch2.subtites4you.com/subtitles/x/x_eng_1.ass?sig=abc123&exp=9";
+  const mock = mockFetch([{ match: upstream, response: () => new Response(ASS_SAMPLE, { status: 200 }) }]);
+
+  try {
+    const path = "/sub/" + encodeURIComponent(upstream) + ".ass";
+    const response = await handleRequest(new Request("https://addon.test" + path));
+    assert.equal(response.status, 200);
+    assert.equal(mock.calls[0].url, upstream);
+    assert.ok((await response.text()).includes("Style: Default,Gandhi Sans,80,"));
+  } finally {
+    mock.restore();
+  }
+});
+
+test("the /sub route refuses hosts other than the configured subtitle hosts", async () => {
   const mock = mockFetch([]);
   try {
-    const path = "/sub/" + encodeURIComponent("https://evil.example/x.ass") + ".ass";
-    const response = await handleRequest(new Request("https://addon.test" + path));
-    assert.equal(response.status, 400);
+    for (const host of ["evil.example", "notsubtites4you.com", "subtites4you.com.evil.example"]) {
+      const path = "/sub/" + encodeURIComponent("https://" + host + "/x.ass") + ".ass";
+      const response = await handleRequest(new Request("https://addon.test" + path));
+      assert.equal(response.status, 400, host + " must be refused");
+    }
   } finally {
     mock.restore();
   }

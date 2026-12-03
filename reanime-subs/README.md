@@ -95,9 +95,24 @@ export const DIALOGUE_STYLE = {
 
 Set any key to `null` to keep whatever the release shipped for that field. `Fontname` must stay `Gandhi Sans` while the embedded face is the only one shipped; any other name falls back to the device default, which is the old inconsistency.
 
+## Using the fixer with other .ass sources
+
+`/sub/` is not Reanime-specific — it fetches any `.ass`/`.ssa` URL, rewrites the dialogue style and embeds the font. Any provider (yours or a third party's) can use it as a shared styler:
+
+```
+https://<this-worker>/sub/<encodeURIComponent("https://their.cdn/ep1.ass")>.ass
+```
+
+Query strings survive (`.../ep1.ass?token=abc` works), and `.ssa` is handled the same way. Two things to know:
+
+- **The source host must be allowed.** `SUBTITLE_HOSTS` in `core.js` lists them (subdomains are covered). Add the host, redeploy, done — this is the only edit needed per provider.
+- **Only `.ass`/`.ssa`.** `.srt`, `.sup` and image formats are not converted. Non-dialogue styles (signs, OP/ED) are passed through untouched.
+
+If a provider's track is already styled differently per release, this is what makes it look the same as the rest.
+
 ## Files
 
-- `core.js` — protocol logic and the fetch handler
+- `core.js` — protocol logic, the fetch handler and the subtitle-host allowlist
 - `normalize.js` — fixed dialogue geometry (position/size), signs untouched
 - `font.js` — the embedded dialogue font (Gandhi Sans)
 - `index.js` — Node adapter (`node:http`)
