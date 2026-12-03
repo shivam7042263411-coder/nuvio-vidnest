@@ -63,7 +63,7 @@ Releases bake their own resolution, font, size and per-line `\pos` into each `.a
 | Position | `MarginV 60` | bottom-anchored, same as the releases |
 | Size | `Fontsize 80` | the releases use 72–78; nudged up for TV viewing |
 | Font | `Gandhi Sans` (embedded) | the face the releases are styled in |
-| Style | white, black outline 4, bold, no shadow | same as the releases |
+| Style | white, black outline 5, bold, no shadow | releases use 4; a touch thicker for TV |
 
 Per-line font, colour, border and shadow tags are stripped from dialogue so the fixed look wins; emphasis (`\b` / `\i`), karaoke timing and fades are kept. Signs, OP/ED and on-screen text are left untouched — they are pinned to picture elements. Drawings (`\p`) are also skipped.
 
@@ -87,7 +87,7 @@ export const DIALOGUE_STYLE = {
   OutlineColour: "&H00000000",   // black outline
   BackColour: "&H80000000",      // shadow colour (unused: Shadow is 0)
   BorderStyle: "1",
-  Outline: "4",           // border thickness
+  Outline: "5",           // border thickness
   Shadow: "0",
   Spacing: "0"
 };
