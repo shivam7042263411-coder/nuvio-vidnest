@@ -6,7 +6,7 @@ const { getSubtitles, parseId, parseSubtitleTracks, languageCode, MANIFEST, hand
   "../reanime-subs/core.js"
 );
 const { createServer } = await import("../reanime-subs/index.js");
-const { normalizeAss } = await import("../reanime-subs/normalize.js");
+const { normalizeAss, isDialogueStyle } = await import("../reanime-subs/normalize.js");
 const { embedAssFont, FONT_NAME } = await import("../reanime-subs/font.js");
 
 function json(value, status = 200) {
@@ -287,6 +287,38 @@ test("normalizes dialogue to a fixed size and bottom position, leaving signs alo
   assert.match(edStyle, /^Style: ED_Eng,Arial,32,/, "ED_Eng is treated as a sign, not dialogue");
   const edLine = out.split("\n").find((line) => line.includes("Ending"));
   assert.ok(edLine.includes("\\pos(480,200)"), "ED line keeps its own position");
+});
+
+test("hand-written style names: glued and misspelled signs stay signs", () => {
+  // A real release (Undead Unluck) names its styles like this.
+  assert.equal(isDialogueStyle("UU Subs"), true);
+  assert.equal(isDialogueStyle("UU Subs Top"), true);
+  assert.equal(isDialogueStyle("Default - Alt"), true);
+  assert.equal(isDialogueStyle("UUSigns Only 0"), false, "camelCase-joined signs");
+  assert.equal(isDialogueStyle("UU Tittle Top"), false, "one typo in the name");
+  assert.equal(isDialogueStyle("OP - ENG"), false);
+  assert.equal(isDialogueStyle("ED_Eng"), false);
+
+  const file = [
+    "[V4+ Styles]",
+    "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
+    "Style: UU Subs,Gandhi Sans,75,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,2,0,2,10,10,20,0",
+    "Style: UUSigns Only 0,Roboto Medium,50,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,2,0,2,10,10,45,0",
+    "Style: UU Tittle Top,Gandhi Sans,75,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,2,0,8,10,10,135,0",
+    "[Events]",
+    "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
+    "Dialogue: 0,0:00:01.00,0:00:02.00,UU Subs,,0,0,0,,Hello there",
+    "Dialogue: 0,0:00:03.00,0:00:04.00,UUSigns Only 0,,0,0,0,,{\\pos(962,842)}AUGUST 1, 2020",
+    "Dialogue: 0,0:00:05.00,0:00:06.00,UU Tittle Top,,0,0,0,,{\\pos(960,150)}Episode 1"
+  ].join("\n");
+
+  const out = normalizeAss(file);
+  assert.match(out.split("\n").find((l) => l.startsWith("Style: UU Subs,")), /^Style: UU Subs,Gandhi Sans,80,/, "dialogue normalized");
+  assert.match(out.split("\n").find((l) => l.startsWith("Style: UUSigns Only 0,")), /^Style: UUSigns Only 0,Roboto Medium,50,/, "glued sign style left alone");
+  assert.match(out.split("\n").find((l) => l.startsWith("Style: UU Tittle Top,")), /^Style: UU Tittle Top,Gandhi Sans,75,/, "misspelled sign style left alone");
+  assert.ok(out.includes("{\\pos(962,842)}AUGUST 1, 2020"), "sign line keeps its position");
+  assert.ok(out.includes("{\\pos(960,150)}Episode 1"), "title card keeps its position");
+  assert.ok(!out.split("\n").find((l) => l.includes("Hello there")).includes("\\pos"), "dialogue line still loses its position");
 });
 
 test("style fields follow the file's Format order, not fixed columns", () => {

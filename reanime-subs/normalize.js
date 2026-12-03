@@ -41,20 +41,57 @@ export const DIALOGUE_STYLE = {
 };
 
 // Sign / OP / ED / on-screen-text styles are left alone: they are pinned to
-// picture elements and must not be dragged to the dialogue line. Match whole
-// tokens so "ED_Eng", "OP - ENG" and "Op TL" are caught, while "Default - Alt"
-// is not.
+// picture elements and must not be dragged to the dialogue line. Style names
+// are written by hand, so they arrive glued together ("UUSigns") or misspelled
+// ("Tittle"); split camelCase and tolerate one typo before matching.
 const SIGN_TOKENS = new Set([
   "sign", "signs", "op", "ed", "opening", "ending", "title", "note", "screen",
   "text", "typeset", "fx", "karaoke", "song", "songs", "lyric", "lyrics",
   "credit", "credits", "insert", "caption", "disclaimer"
 ]);
 
-export function isDialogueStyle(name) {
-  return !String(name || "")
+// Only long names are worth a typo check: "op"/"ed"/"fx" are too short to
+// compare fuzzily without catching unrelated styles.
+const LONG_SIGN_TOKENS = [...SIGN_TOKENS].filter((token) => token.length >= 5);
+
+function styleTokens(name) {
+  return String(name || "")
+    // "UUSigns Only 0" -> "UU Signs Only 0"
+    .replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2")
     .toLowerCase()
     .split(/[^a-z0-9]+/)
-    .some((token) => SIGN_TOKENS.has(token));
+    .filter(Boolean);
+}
+
+function withinOneEdit(a, b) {
+  if (Math.abs(a.length - b.length) > 1) return false;
+  let i = 0;
+  let j = 0;
+  let edits = 0;
+  while (i < a.length && j < b.length) {
+    if (a[i] === b[j]) {
+      i += 1;
+      j += 1;
+      continue;
+    }
+    edits += 1;
+    if (edits > 1) return false;
+    if (a.length > b.length) i += 1;
+    else if (a.length < b.length) j += 1;
+    else {
+      i += 1;
+      j += 1;
+    }
+  }
+  return edits + (a.length - i) + (b.length - j) <= 1;
+}
+
+export function isDialogueStyle(name) {
+  return !styleTokens(name).some(
+    (token) =>
+      SIGN_TOKENS.has(token) ||
+      (token.length >= 5 && LONG_SIGN_TOKENS.some((sign) => withinOneEdit(token, sign)))
+  );
 }
 
 // Default field order for an ASS v4+ style row. Only used when the section has
