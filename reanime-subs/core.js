@@ -322,11 +322,10 @@ function shortHash(text) {
 const SUBDL_API = "https://api.subdl.com/api/v1/subtitles";
 const SUBDL_FILE = "https://dl.subdl.com";
 const SUBDL_MAX_TRACKS = 3;
-// Rows probed per search; each costs one ranged read of the archive index.
-// A search returns at most 10 rows, so probe all of them: the .ass uploads are
-// not always the first ones.
-const SUBDL_PROBE_MAX = 10;
-const ZIP_TAIL = 96 * 1024;
+// dl.subdl.com allows 50 downloads per ~8 hours, so it is only touched to serve
+// a track, never to inspect one: rows whose name does not state .ass/.ssa are
+// not listed. Those uploads cannot be verified without spending a download.
+const SUBDL_CACHE_SECONDS = 86400;
 // A 15 MB .ass exists; refuse anything absurd rather than inflate it.
 const SUBDL_MAX_BYTES = 30 * 1024 * 1024;
 
@@ -352,6 +351,9 @@ async function subdlTracks(titles, mediaType, season, episode, env) {
   const key = subdlKey(env);
   const title = titles.length ? titles[0] : "";
   if (!key || !title) return [];
+  // Out of downloads until the window resets: list nothing rather than tracks
+  // that cannot be served.
+  if (await subdlBlocked()) return [];
 
   const params = new URLSearchParams({ api_key: key, film_name: title, languages: "EN" });
   if (mediaType === "movie") {
@@ -364,10 +366,9 @@ async function subdlTracks(titles, mediaType, season, episode, env) {
 
   const body = await requestJson(SUBDL_API + "?" + params.toString());
   const rows = (body && (body.subtitles || body.results)) || [];
-  // SubDL names an upload either by the file inside ("x.en.ass") or by the zip
-  // ("x.en.zip"), so the format is only known after unpacking. A batch is not
-  // an episode: SubDL maps "S01E53" onto episode 1 with episode_end 53, so the
-  // release name is checked against the episode actually asked for.
+  // A batch is not an episode: SubDL maps "S01E53" onto episode 1 with
+  // episode_end 53, so the release name is checked against the episode asked
+  // for, and multi-episode uploads are skipped.
   const wanted = new RegExp("S0*" + season + "E0*" + episode + "(?![0-9])", "i");
   const anyEpisode = /S\d+E\d+/i;
   const tracks = [];
@@ -384,78 +385,18 @@ async function subdlTracks(titles, mediaType, season, episode, env) {
     // /subtitle/3775806-8698093.zip?api_key=... -> 3775806-8698093
     const id = (/(\d+-\d+)\.zip/.exec(String(row.url || "")) || [])[1];
     if (!id) continue;
+    // The name is the file SubDL will hand out. Only .ass/.ssa is listed: a
+    // .zip row could hold anything and checking it would cost a download.
+    const ext = /\.ass$/i.test(name) ? ".ass" : /\.ssa$/i.test(name) ? ".ssa" : null;
+    if (!ext) continue;
     tracks.push({
       id: id,
-      label: "English (" + release.replace(/\.(ass|ssa)$/i, "").slice(0, 70) + ")"
+      label: "English (" + release.replace(/\.(ass|ssa)$/i, "").slice(0, 70) + ")",
+      ext: ext
     });
-    if (tracks.length >= SUBDL_PROBE_MAX) break;
   }
 
-  // SubDL calls every upload ".zip", so a row can be .srt-only or already gone.
-  // Read each archive's index (a ranged request, not the whole file) and keep
-  // only the ones that really hold an .ass/.ssa.
-  const checked = await Promise.all(
-    tracks.map(async (track) => {
-      const url = SUBDL_FILE + "/subtitle/" + track.id + ".zip?api_key=" + encodeURIComponent(key);
-      const names = await zipEntryNames(url).catch(() => null);
-      const entry = (names || []).find((entryName) => /\.(ass|ssa)$/i.test(entryName));
-      return entry ? { ...track, ext: /\.ssa$/i.test(entry) ? ".ssa" : ".ass" } : null;
-    })
-  );
-  return checked.filter(Boolean).slice(0, SUBDL_MAX_TRACKS);
-}
-
-// The archive's index sits at its end, so its last chunk is enough to list the
-// files inside without downloading the subtitle. Falls back to a full body when
-// the server ignores Range.
-async function zipEntryNames(url) {
-  const response = await fetch(url, { headers: { "User-Agent": UA, Range: "bytes=-" + ZIP_TAIL } });
-  if (!response.ok) return null;
-  let bytes = new Uint8Array(await response.arrayBuffer());
-  let base = 0;
-  if (response.status === 206) {
-    const total = /\/(\d+)$/.exec(response.headers.get("content-range") || "");
-    if (!total) return null;
-    base = Number(total[1]) - bytes.length;
-  }
-  let view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  const dir = zipDirectory(view);
-  if (!dir) return null;
-
-  if (dir.offset < base) {
-    // The index did not fit in the tail chunk; ask for exactly it.
-    const index = await fetch(url, {
-      headers: { "User-Agent": UA, Range: "bytes=" + dir.offset + "-" + (dir.offset + dir.size - 1) }
-    });
-    if (!index.ok) return null;
-    bytes = new Uint8Array(await index.arrayBuffer());
-    base = dir.offset;
-    view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  }
-
-  const names = [];
-  let at = dir.offset - base;
-  for (let n = 0; n < dir.count; n++) {
-    if (at + 46 > bytes.length || view.getUint32(at, true) !== 0x02014b50) break;
-    const nameLength = view.getUint16(at + 28, true);
-    names.push(new TextDecoder().decode(bytes.subarray(at + 46, at + 46 + nameLength)));
-    at += 46 + nameLength + view.getUint16(at + 30, true) + view.getUint16(at + 32, true);
-  }
-  return names;
-}
-
-// End-of-central-directory record: entry count and where the index starts.
-function zipDirectory(view) {
-  for (let i = view.byteLength - 22; i >= 0; i--) {
-    if (view.getUint32(i, true) === 0x06054b50) {
-      return {
-        count: view.getUint16(i + 10, true),
-        size: view.getUint32(i + 12, true),
-        offset: view.getUint32(i + 16, true)
-      };
-    }
-  }
-  return null;
+  return tracks.slice(0, SUBDL_MAX_TRACKS);
 }
 
 // Minimal ZIP reader: first .ass/.ssa entry, stored or deflated.
@@ -504,26 +445,62 @@ async function unzipFirstSubtitle(buffer) {
   throw new Error("no subtitle inside the zip");
 }
 
+// SubDL's 50-downloads-per-window limit answers 429 with a retry-after. Remember
+// it for that long so the listing stops offering tracks that would fail.
+const SUBDL_BLOCK_KEY = "https://subdl-quota.internal/blocked";
+
+function edgeCache() {
+  return typeof caches !== "undefined" && caches.default ? caches.default : null;
+}
+
+async function subdlBlocked() {
+  const cache = edgeCache();
+  return cache ? !!(await cache.match(SUBDL_BLOCK_KEY).catch(() => null)) : false;
+}
+
+async function markSubdlBlocked(retryAfter) {
+  const cache = edgeCache();
+  if (!cache) return;
+  const wait = Math.min(Number(retryAfter) || 3600, 86400);
+  await cache
+    .put(SUBDL_BLOCK_KEY, new Response("1", { headers: { "Cache-Control": "max-age=" + wait } }))
+    .catch(() => {});
+}
+
 // /subdl/<id>.ass — fetch that upload, unpack it, style it, serve it.
 async function subdlResponse(url, env) {
   const key = subdlKey(env);
   if (!key) return new Response("", { status: 404 });
   const id = url.pathname.slice("/subdl/".length).replace(/\.(ass|ssa)$/i, "");
   if (!/^\d+-\d+$/.test(id)) return new Response("", { status: 400 });
+  // SubDL allows 50 downloads per ~8 hours, so the finished track is cached at
+  // the edge: replaying an episode must not spend another download.
+  const cache = edgeCache();
+  const cacheKey = "https://subdl-cache.internal/" + id;
+  if (cache) {
+    const hit = await cache.match(cacheKey).catch(() => null);
+    if (hit) return hit;
+  }
   try {
     const response = await fetch(SUBDL_FILE + "/subtitle/" + id + ".zip?api_key=" + encodeURIComponent(key), {
       headers: { "User-Agent": UA }
     });
+    if (response.status === 429) {
+      await markSubdlBlocked(response.headers.get("retry-after"));
+      return new Response("", { status: 502 });
+    }
     if (!response.ok) return new Response("", { status: 502 });
     const text = ensureAssHeader(await unzipFirstSubtitle(await response.arrayBuffer()));
     if (!looksLikeAss(text)) return new Response("", { status: 502 });
-    return new Response(embedAssFont(normalizeAss(text)), {
+    const served = new Response(embedAssFont(normalizeAss(text)), {
       headers: {
         "Content-Type": "text/plain; charset=utf-8",
         "Access-Control-Allow-Origin": "*",
-        "Cache-Control": "public, max-age=86400"
+        "Cache-Control": "public, max-age=" + SUBDL_CACHE_SECONDS
       }
     });
+    if (cache) await cache.put(cacheKey, served.clone()).catch(() => {});
+    return served;
   } catch (e) {
     return new Response("", { status: 502 });
   }

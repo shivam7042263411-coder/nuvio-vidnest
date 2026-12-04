@@ -169,11 +169,14 @@ key stays in the request to SubDL.
 npx wrangler secret put SUBDL_API_KEY
 ```
 
-Only genuine `.ass`/`.ssa` uploads are listed. SubDL calls every upload `.zip`,
-so the archive's own index is read with a ranged request (its last ~96 KB) to
-see the real file names before a track is offered: `.srt`-only uploads, season
-packs and dead links never appear. Season packs are skipped for a second reason
-too — unpacking "the first file" could be a different episode.
+Only uploads whose name states `.ass`/`.ssa` are listed; `.srt` and unnamed
+`.zip` rows are skipped. That is a deliberate trade-off: `dl.subdl.com` allows
+about 50 downloads per 8 hours, so an upload is never downloaded just to find
+out what is inside. Season packs are skipped as well — unpacking "the first
+file" could be a different episode. The finished track is cached at the edge
+for 24 h, so replaying an episode does not spend another download. When the
+host does answer `429`, its `retry-after` is remembered and SubDL tracks are
+hidden until then instead of being listed and failing.
 
 `/subdl/<id>.ass` then downloads that upload, unpacks its first `.ass`/`.ssa`,
 and runs it through the same normalizer and font embedder as everything else.
@@ -215,5 +218,6 @@ path like `/subdl/` so the key never reaches the player.
 - Reanime must carry the title. Nothing is returned for a show it does not host.
 - Only English tracks are returned. Reanime marks the canonical full track `default:true`; it is listed first.
 - Tracks are `.ass`/`.ssa` only, and only ones that actually contain dialogue: an `.srt` upload is not listed, and a file with no `Dialogue:` line is not served.
+- SubDL rows named only `.zip` are not listed: checking them would cost one of the ~50 downloads per 8 hours that the host allows.
 - A small constant offset can still appear when Reanime's subtitle release differs from the video release you play (TV vs BluRay, different encode). Several English entries are returned when Reanime has them, so try the next one — the mismatched release is the cause, not the addon.
 - A multi-season show that AniList does not chain by SEQUEL relations may resolve to the wrong season.

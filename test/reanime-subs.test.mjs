@@ -537,8 +537,10 @@ test("SubDL tracks are listed and labelled, after the matched Reanime one", asyn
     const asked = mock.calls.find((call) => call.url.includes("api.subdl.com"));
     assert.ok(asked.url.includes("type=tv") && asked.url.includes("episode_number=1") && asked.url.includes("season_number=1"));
 
-    const probe = mock.calls.find((call) => call.url.includes("dl.subdl.com/subtitle/111-222.zip"));
-    assert.equal(probe.options.headers.Range, "bytes=-98304", "the index is read with a ranged request, not a full download");
+    assert.ok(
+      !mock.calls.some((call) => call.url.includes("dl.subdl.com")),
+      "a row that names the .ass is trusted; no archive is downloaded to check it"
+    );
   } finally {
     mock.restore();
   }
@@ -626,7 +628,7 @@ test("an srt-only zip is not served, and a dead upload is not listed", async () 
   }
 });
 
-test("a listed SubDL upload that has gone missing is skipped", async () => {
+test("a .zip-named row is not listed: verifying it would cost a download", async () => {
   const mock = mockFetch([
     { match: "api.ani.zip", response: () => json({ titles: { en: "Jujutsu Kaisen" } }) },
     {
@@ -639,15 +641,42 @@ test("a listed SubDL upload that has gone missing is skipped", async () => {
       response: () =>
         json({
           subtitles: [
-            { name: "J.K.E01.en.zip", release_name: "Jujutsu Kaisen - 01", episode: 1, episode_from: 1, episode_end: 1, url: "/subtitle/404-404.zip" }
+            { name: "J.K.E01.en.zip", release_name: "Jujutsu Kaisen - 01", episode: 1, episode_from: 1, episode_end: 1, url: "/subtitle/5-5.zip" }
           ]
         })
-    },
-    { match: "dl.subdl.com/subtitle/404-404.zip", response: () => new Response("", { status: 404 }) }
+    }
   ]);
   try {
     const subs = await getSubtitles("series", "anilist:113415:1", "https://addon.test", { SUBDL_API_KEY: "k" });
-    assert.equal(subs.length, 1, "a 404 upload never becomes a track");
+    assert.equal(subs.length, 1, "only Reanime is left");
+    assert.ok(!mock.calls.some((call) => call.url.includes("dl.subdl.com")), "nothing was downloaded to find out");
+  } finally {
+    mock.restore();
+  }
+});
+
+test("a SubDL row that names the .srt is dropped without any download", async () => {
+  const mock = mockFetch([
+    { match: "api.ani.zip", response: () => json({ titles: { en: "Jujutsu Kaisen" } }) },
+    {
+      match: "reanime.cz/api/flix/113415/1",
+      response: () => json({ success: true, servers: [{ dataLink: "https://flixcloud.cc/e/jjk?v=1" }] })
+    },
+    { match: "flixcloud.cc/e/jjk", response: () => embed(ASS_TRACKS) },
+    {
+      match: "api.subdl.com",
+      response: () =>
+        json({
+          subtitles: [
+            { name: "J.K.E01.en.srt", release_name: "Jujutsu Kaisen - 01", episode: 1, episode_from: 1, episode_end: 1, url: "/subtitle/6-6.zip" }
+          ]
+        })
+    }
+  ]);
+  try {
+    const subs = await getSubtitles("series", "anilist:113415:1", "https://addon.test", { SUBDL_API_KEY: "k" });
+    assert.equal(subs.length, 1);
+    assert.ok(!mock.calls.some((call) => call.url.includes("dl.subdl.com")));
   } finally {
     mock.restore();
   }
@@ -672,6 +701,41 @@ test("the /subdl route unpacks the zipped .ass and styles it", async () => {
     assert.ok(mock.calls[0].url.includes("api_key=secret-key"), "the key comes from the environment");
   } finally {
     mock.restore();
+  }
+});
+
+test("a 429 from SubDL hides its tracks until the window resets", async () => {
+  const store = new Map();
+  globalThis.caches = {
+    default: {
+      async match(key) {
+        const hit = store.get(String(key));
+        return hit ? new Response(hit) : undefined;
+      },
+      async put(key, response) {
+        store.set(String(key), await response.text());
+      }
+    }
+  };
+  const mock = mockFetch([
+    { match: "dl.subdl.com", response: () => new Response("", { status: 429, headers: { "retry-after": "120" } }) },
+    { match: "api.ani.zip", response: () => json({ titles: { en: "Jujutsu Kaisen" } }) },
+    {
+      match: "reanime.cz/api/flix/113415/1",
+      response: () => json({ success: true, servers: [{ dataLink: "https://flixcloud.cc/e/jjk?v=1" }] })
+    },
+    { match: "flixcloud.cc/e/jjk", response: () => embed(ASS_TRACKS) }
+  ]);
+  try {
+    const served = await handleRequest(new Request("https://addon.test/subdl/5-5.ass"), { SUBDL_API_KEY: "k" });
+    assert.equal(served.status, 502);
+
+    const subs = await getSubtitles("series", "anilist:113415:1", "https://addon.test", { SUBDL_API_KEY: "k" });
+    assert.equal(subs.length, 1, "no SubDL track is offered while the quota is spent");
+    assert.ok(!mock.calls.some((call) => call.url.includes("api.subdl.com")), "the search is skipped too");
+  } finally {
+    mock.restore();
+    delete globalThis.caches;
   }
 });
 
