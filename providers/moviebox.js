@@ -6918,6 +6918,40 @@ var CryptoJS = (function () { var module = { exports: {} }; var exports = module
   // (same rules as vidlink.js) so MovieBox works with those catalogues too.
   var ARM_API = "https://arm.haglund.dev/api/v2/ids";
   var ARM_SOURCES = { kitsu: "kitsu", mal: "myanimelist", myanimelist: "myanimelist", anilist: "anilist", anidb: "anidb" };
+  // Second mapper: ARM first, ani.zip again if ARM is slow or down, so one
+  // flaky service cannot empty every anime scrape at once.
+  var ANIZIP_API = "https://api.ani.zip/mappings";
+  var ANIZIP_KEYS = { kitsu: "kitsu_id", mal: "mal_id", myanimelist: "mal_id", anilist: "anilist_id", anidb: "anidb_id" };
+
+  // { tmdb, season } from ARM, then ani.zip; null when neither maps the id.
+  function animeMapping(source, value) {
+    var armSource = ARM_SOURCES[source];
+    var fromArm = armSource
+      ? fetch(ARM_API + "?source=" + armSource + "&id=" + encodeURIComponent(value))
+          .then(function (r) { return r.ok ? r.json() : null; })
+          .then(function (b) {
+            var tmdb = b && b.themoviedb != null ? String(b.themoviedb).split(",")[0].trim() : "";
+            if (!/^\d+$/.test(tmdb)) return null;
+            var season = b && b["themoviedb-season"] != null ? parseInt(b["themoviedb-season"], 10) : 0;
+            return { tmdb: tmdb, season: season > 0 ? season : 1 };
+          })
+          .catch(function () { return null; })
+      : Promise.resolve(null);
+
+    return fromArm.then(function (mapped) {
+      if (mapped) return mapped;
+      var zipKey = ANIZIP_KEYS[source];
+      if (!zipKey) return null;
+      return fetch(ANIZIP_API + "?" + zipKey + "=" + encodeURIComponent(value))
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (body) {
+          var m = body && body.mappings;
+          var tmdb = m && m.themoviedb_id != null ? String(m.themoviedb_id) : "";
+          return /^\d+$/.test(tmdb) ? { tmdb: tmdb, season: 1 } : null;
+        })
+        .catch(function () { return null; });
+    });
+  }
 
   function mbTmdbFind(externalSource, value) {
     var query = "/3/find/" + encodeURIComponent(value) + "?external_source=" + externalSource + "&api_key=" + TMDB_KEY;
@@ -6945,13 +6979,9 @@ var CryptoJS = (function () { var module = { exports: {} }; var exports = module
     var value = (m ? m[2] : id).split(":")[0].split("/")[0];
 
     if (ARM_SOURCES[source]) {
-      return fetch(ARM_API + "?source=" + ARM_SOURCES[source] + "&id=" + encodeURIComponent(value))
-        .then(function (r) { return r.ok ? r.json() : null; })
-        .then(function (b) {
-          var tmdb = b && b.themoviedb != null ? String(b.themoviedb).split(",")[0].trim() : "";
-          return /^\d+$/.test(tmdb) ? tmdb : "";
-        })
-        .catch(function () { return ""; });
+      return animeMapping(source, value).then(function (mapped) {
+        return mapped ? mapped.tmdb : "";
+      });
     }
     if (source === "tvdb" && /^\d+$/.test(value)) return mbTmdbFind("tvdb_id", value);
 
@@ -7363,17 +7393,11 @@ var CryptoJS = (function () { var module = { exports: {} }; var exports = module
   // The TMDB season a kitsu/mal/anilist entry maps to. Anime entries number
   // episodes within themselves, so this is the offset to an absolute episode.
   function armSeason(rawId) {
-    var m = /^(kitsu|mal|myanimelist|anilist|anidb):(\d+):\d+$/i.exec(String(rawId == null ? "" : rawId).trim());
+    var m = /^([a-z-]+):(\d+)(?::\d+)*$/i.exec(String(rawId == null ? "" : rawId).trim());
     if (!m) return Promise.resolve(1);
-    var source = m[1].toLowerCase();
-    source = source === "mal" ? "myanimelist" : source;
-    return fetch(ARM_API + "?source=" + source + "&id=" + encodeURIComponent(m[2]))
-      .then(function (r) { return r.ok ? r.json() : null; })
-      .then(function (b) {
-        var season = b && b["themoviedb-season"] != null ? parseInt(b["themoviedb-season"], 10) : 0;
-        return season > 0 ? season : 1;
-      })
-      .catch(function () { return 1; });
+    return animeMapping(m[1].toLowerCase(), m[2]).then(function (mapped) {
+      return mapped && mapped.season ? mapped.season : 1;
+    });
   }
 
   function tmdbSeasons(meta) {

@@ -18,9 +18,11 @@
 var MEGAPLAY_ORIGIN = "https://megaplay.buzz";
 
 var ARM_API = "https://arm.haglund.dev/api/v2/ids";
-// MegaPlay is keyed by MyAnimeList id; every other anime id is mapped through
-// ARM first. TMDB-only ids are not anime here and resolve to nothing.
+// MegaPlay is keyed by MyAnimeList id. Anime ids map through ARM, then ani.zip;
+// TMDB ids map through ani.zip too, so a TMDB catalogue reaches MAL as well.
 var ARM_SOURCES = { kitsu: "kitsu", mal: "myanimelist", myanimelist: "myanimelist", anilist: "anilist", anidb: "anidb" };
+var ANIZIP_API = "https://api.ani.zip/mappings";
+var ANIZIP_KEYS = { kitsu: "kitsu_id", mal: "mal_id", myanimelist: "mal_id", anilist: "anilist_id", anidb: "anidb_id", tmdb: "themoviedb_id", themoviedb: "themoviedb_id" };
 
 // MegaPlay's fixed source-encryption key/iv, zero-padded to the AES sizes.
 var SOURCE_ENC_KEY = "i?LMTAx0Q6,:}50U";
@@ -70,24 +72,44 @@ function episodeFromVideoId(rawId) {
   return match ? Number(match[1]) : 0;
 }
 
-// "kitsu:11:45" / "mal:20" / "anilist:110277:1" -> a MyAnimeList id, or "" when
-// the id is not an anime catalogue id.
-async function resolveMalId(rawId) {
-  var match = /^([a-z-]+):(\d+)(?::\d+)?$/i.exec(String(rawId == null ? "" : rawId).trim());
-  if (!match) return "";
-  var source = match[1].toLowerCase();
-  var value = match[2];
-  if (!ARM_SOURCES[source]) return "";
-  if (source === "mal" || source === "myanimelist") return value;
+// A MyAnimeList id from ARM, then ani.zip. "" when neither maps the id.
+async function mapAnime(source, value) {
+  var armSource = ARM_SOURCES[source];
+  if (armSource) {
+    try {
+      var arm = await requestJson(
+        ARM_API + "?source=" + armSource + "&id=" + encodeURIComponent(value),
+        { Accept: "application/json" }
+      );
+      if (arm && isPositiveInt(arm.myanimelist)) return String(arm.myanimelist);
+    } catch (e) {}
+  }
+  var zipKey = ANIZIP_KEYS[source];
+  if (!zipKey) return "";
   try {
-    var mapped = await requestJson(
-      ARM_API + "?source=" + ARM_SOURCES[source] + "&id=" + encodeURIComponent(value),
-      { Accept: "application/json" }
-    );
-    return mapped && isPositiveInt(mapped.myanimelist) ? String(mapped.myanimelist) : "";
+    var zip = await requestJson(ANIZIP_API + "?" + zipKey + "=" + encodeURIComponent(value), { Accept: "application/json" });
+    var mapped = zip && zip.mappings;
+    return mapped && isPositiveInt(mapped.mal_id) ? String(mapped.mal_id) : "";
   } catch (e) {
     return "";
   }
+}
+
+// "kitsu:11:45" / "mal:20" / "anilist:110277:1" -> a MyAnimeList id. A TMDB id
+// (bare number or tmdb:<id>) maps too, but only for a series request, so a
+// plain TMDB movie does not spend a request here.
+async function resolveMalId(rawId, allowTmdb) {
+  var raw = String(rawId == null ? "" : rawId).trim();
+  var match = /^([a-z-]+):(\d+)(?::\d+)*$/i.exec(raw);
+  var source = match ? match[1].toLowerCase() : "";
+  var value = match ? match[2] : raw;
+  if (!match) {
+    if (!allowTmdb || !/^\d+$/.test(raw)) return "";
+    source = "tmdb";
+  }
+  if (source === "mal" || source === "myanimelist") return value;
+  if (!ARM_SOURCES[source] && source !== "tmdb" && source !== "themoviedb") return "";
+  return await mapAnime(source, value);
 }
 
 function padBytes(text, length) {
@@ -188,7 +210,11 @@ function englishSubtitles(tracks) {
 
 async function getStreams(rawId, mediaType, season, episode) {
   try {
-    var malId = await resolveMalId(rawId);
+    // A TMDB id is only mapped when this is a series request (anime or an
+    // episode pair), so plain movies never spend a mapping request.
+    var allowTmdb = mediaType === "anime" ||
+      (isPositiveInt(season) && Number(season) > 0 && isPositiveInt(episode) && Number(episode) > 0);
+    var malId = await resolveMalId(rawId, allowTmdb);
     if (!malId) {
       log("not an anime id: " + rawId);
       return [];

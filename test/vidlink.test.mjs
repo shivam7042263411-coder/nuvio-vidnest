@@ -483,3 +483,20 @@ test("drops duplicate subtitles and unknown language names", async () => {
     mock.restore();
   }
 });
+test("falls back to ani.zip when ARM is down", async () => {
+  const mock = mockFetch([
+    { match: "arm.haglund.dev", response: () => new Response("down", { status: 503 }) },
+    { match: "api.ani.zip/mappings", response: () => json({ mappings: { themoviedb_id: "220542" } }) },
+    { match: "api.themoviedb.org/3/tv/220542", response: () => json({ seasons: [{ season_number: 1, episode_count: 24 }] }) },
+    enc,
+    { match: "/tv/HASH123/1/1", response: () => json(payload({ 1080: quality("https://cdn/1080.mp4") })) }
+  ]);
+
+  try {
+    const streams = await getStreams("kitsu:12:1", "tv", 1, 1);
+    assert.equal(streams.length, 1);
+    assert.ok(mock.calls.some((c) => c.url.includes("api.ani.zip") && c.url.includes("kitsu_id=12")));
+  } finally {
+    mock.restore();
+  }
+});

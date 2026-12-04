@@ -567,3 +567,29 @@ test("an anime film tagged anime uses the movie path", async () => {
     globalThis.fetch = original;
   }
 });
+
+test("falls back to ani.zip when ARM is down", async () => {
+  const original = globalThis.fetch;
+  const seen = [];
+  globalThis.fetch = async (url) => {
+    const target = String(url);
+    seen.push(target);
+    if (target.includes("arm.haglund.dev")) return new Response("down", { status: 503 });
+    if (target.includes("api.ani.zip/mappings")) {
+      return new Response(JSON.stringify({ mappings: { themoviedb_id: "220542" } }), {
+        status: 200,
+        headers: { "content-type": "application/json" }
+      });
+    }
+    return new Response("{}", { status: 200, headers: { "content-type": "application/json" } });
+  };
+
+  try {
+    const { getStreams } = require("../providers/moviebox.js");
+    assert.deepEqual(await getStreams("kitsu:47083:1", "movie"), []);
+    assert.ok(seen.some((u) => u.includes("api.ani.zip") && u.includes("kitsu_id=47083")));
+    assert.ok(seen.some((u) => u.includes("/3/movie/220542")));
+  } finally {
+    globalThis.fetch = original;
+  }
+});

@@ -82,7 +82,36 @@ async function requestJson(url, headers) {
 // numbering the user picks.
 var ARM_API = "https://arm.haglund.dev/api/v2/ids";
 var ARM_SOURCES = { kitsu: "kitsu", mal: "myanimelist", myanimelist: "myanimelist", anilist: "anilist", anidb: "anidb" };
+// Second mapper: ARM is tried first, ani.zip again if ARM is slow or down, so
+// one flaky service cannot empty every anime scrape at once.
+var ANIZIP_API = "https://api.ani.zip/mappings";
+var ANIZIP_KEYS = { kitsu: "kitsu_id", mal: "mal_id", myanimelist: "mal_id", anilist: "anilist_id", anidb: "anidb_id", tmdb: "themoviedb_id", themoviedb: "themoviedb_id" };
 var TMDB_KEY = "1865f43a0549ca50d341dd9ab8b29f49";
+
+// { tmdb, season } from ARM, then ani.zip. null when neither maps the id.
+async function animeMapping(source, value) {
+  var armSource = ARM_SOURCES[source];
+  if (armSource) {
+    try {
+      var arm = await requestJson(
+        ARM_API + "?source=" + armSource + "&id=" + encodeURIComponent(value),
+        { Accept: "application/json" }
+      );
+      var tmdb = arm && arm.themoviedb != null ? String(arm.themoviedb).split(",")[0].trim() : "";
+      var season = arm && arm["themoviedb-season"] != null ? parseInt(arm["themoviedb-season"], 10) : 0;
+      if (isPositiveInt(tmdb)) return { tmdb: tmdb, season: season > 0 ? season : 1 };
+    } catch (e) {}
+  }
+  var zipKey = ANIZIP_KEYS[source];
+  if (!zipKey) return null;
+  try {
+    var zip = await requestJson(ANIZIP_API + "?" + zipKey + "=" + encodeURIComponent(value), { Accept: "application/json" });
+    var mapped = zip && zip.mappings;
+    var zipTmdb = mapped && mapped.themoviedb_id != null ? String(mapped.themoviedb_id) : "";
+    if (isPositiveInt(zipTmdb)) return { tmdb: zipTmdb, season: 1 };
+  } catch (e) {}
+  return null;
+}
 
 async function tmdbJson(path) {
   var hosts = ["https://api.themoviedb.org", "https://api.tmdb.org"];
@@ -109,9 +138,8 @@ function episodeFromVideoId(rawId) {
   return match ? Number(match[1]) : 0;
 }
 
-// shortcut: a single mapping service (ARM) resolves anime ids. If it is down,
-// an anime id resolves to nothing and the title returns no sources, exactly as
-// it did before; add a second source only if that proves flaky.
+// Anime ids resolve through ARM, then ani.zip. Both must be down to resolve to
+// nothing.
 async function resolveId(rawId) {
   var raw = String(rawId == null ? "" : rawId).trim();
   var id = raw.replace(/^(tmdb|movie|series)[:/]/i, "");
@@ -122,15 +150,8 @@ async function resolveId(rawId) {
   var value = (match ? match[2] : id).split(":")[0].split("/")[0];
 
   if (ARM_SOURCES[source]) {
-    try {
-      var mapped = await requestJson(
-        ARM_API + "?source=" + ARM_SOURCES[source] + "&id=" + encodeURIComponent(value),
-        { Accept: "application/json" }
-      );
-      var tmdb = mapped && mapped.themoviedb != null ? String(mapped.themoviedb).split(",")[0].trim() : "";
-      var season = mapped && mapped["themoviedb-season"] != null ? parseInt(mapped["themoviedb-season"], 10) : 0;
-      if (isPositiveInt(tmdb)) return { id: tmdb, anime: true, season: season > 0 ? season : 1 };
-    } catch (e) {}
+    var mapped = await animeMapping(source, value);
+    if (mapped) return { id: mapped.tmdb, anime: true, season: mapped.season };
     return { id: "", anime: true, season: 1 };
   }
   if (source === "tvdb" && isPositiveInt(value)) return { id: await tmdbFind("tvdb_id", value), anime: false, season: 1 };

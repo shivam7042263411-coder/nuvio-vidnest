@@ -231,3 +231,40 @@ test("works in the Nuvio sandbox, which has no setTimeout", async () => {
     mock.restore();
   }
 });
+
+test("maps a TMDB series id through ani.zip for a TMDB catalogue", async () => {
+  const mock = mockFetch([
+    { match: "api.ani.zip/mappings", response: () => json({ mappings: { mal_id: 54492 } }) },
+    { match: "/stream/mal/54492/1/sub", response: () => page(5000) },
+    { match: "/stream/getSources", response: () => sources("https://cdn.example/anime/t/master.m3u8") },
+    { match: "master.m3u8", response: () => new Response(master, { status: 200 }) }
+  ]);
+
+  try {
+    const streams = await getStreams("tmdb:220542:1:1", "tv", 1, 1);
+    assert.equal(streams.length, 1);
+    assert.equal(streams[0].url, "https://cdn.example/anime/t/master.m3u8");
+    assert.ok(mock.calls.some((c) => c.url.includes("api.ani.zip") && c.url.includes("themoviedb_id=220542")));
+    assert.ok(!mock.calls.some((c) => c.url.includes("arm.haglund.dev")));
+  } finally {
+    mock.restore();
+  }
+});
+
+test("falls back to ani.zip when ARM is down", async () => {
+  const mock = mockFetch([
+    { match: "arm.haglund.dev", response: () => new Response("down", { status: 503 }) },
+    { match: "api.ani.zip/mappings", response: () => json({ mappings: { mal_id: 21 } }) },
+    { match: "/stream/mal/21/1/sub", response: () => page(1) },
+    { match: "/stream/getSources", response: () => sources("https://cdn.example/anime/f/master.m3u8") },
+    { match: "master.m3u8", response: () => new Response(master, { status: 200 }) }
+  ]);
+
+  try {
+    const streams = await getStreams("kitsu:12:1", "tv", 1, 1);
+    assert.equal(streams.length, 1);
+    assert.ok(mock.calls.some((c) => c.url.includes("api.ani.zip") && c.url.includes("kitsu_id=12")));
+  } finally {
+    mock.restore();
+  }
+});
