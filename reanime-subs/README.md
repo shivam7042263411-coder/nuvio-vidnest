@@ -50,7 +50,7 @@ On a TV box pointing at your computer, use the computer's LAN IP, e.g. `http://1
 2. Maps it to an AniList id with [ani.zip](https://api.ani.zip) (ARM as fallback), because Reanime's player endpoint is keyed by AniList id.
 3. Asks Reanime: `GET /api/flix/<anilistId>/<episode>?mal=<malId>` and follows each `flixcloud.cc/e/<aid>` embed.
 4. Returns only English `.ass`/`.ssa` **full-dialogue** tracks, with Reanime's `default:true` track first. Reanime also lists `.srt`/`.sup`, other languages, and signs-only/forced/honorific tracks; those are dropped because a player that auto-picks one shows only OP/ED text at odd moments — which reads as "out of sync".
-5. Serves each file through `/sub/<encoded>.ass`, which rewrites its geometry so every stream looks identical (see below).
+5. Serves each file through `/sub/<encoded>.ass` (Reanime) or `/subdl/<id>.ass` (SubDL), which rewrite its geometry so every stream looks identical (see below).
 
 TMDB shows put every anime season behind one show id, while Reanime keys each season separately, so a season above 1 is walked through AniList's SEQUEL relations.
 
@@ -147,6 +147,7 @@ Every track is labelled with where it came from:
 Reanime · English (Dialogue@Kaizoku)
 Reanime · English (Full Subtitles [9volt])
 Reanime · English (English Full Subs (Disney Restyled))
+SubDL · English (Jujutsu Kaisen - 01 [1080p])
 ```
 
 The part after `·` is the source's own track name, which usually names the group
@@ -154,11 +155,33 @@ that timed it (`Kaizoku`, `9volt`, `EMBER`) or the platform it was restyled from
 That matters in practice: a Disney-restyled track is timed to the English dub,
 a group track to the Japanese audio.
 
-Only Reanime ships because no other per-episode `.ass` archive is reachable from
-a Worker — checked, not assumed:
+Reanime tracks come first: they are the ones matched to Reanime's own video, so
+the player still auto-picks the track that lines up. SubDL tracks are user
+uploads from other releases and are listed after them.
+
+### SubDL
+
+Enabled by setting the `SUBDL_API_KEY` secret (free key from `subdl.com`). It is
+never committed or sent to the player: searches happen inside the Worker and the
+key stays in the request to SubDL.
+
+```
+npx wrangler secret put SUBDL_API_KEY
+```
+
+`/subdl/<id>.ass` fetches that upload's ZIP, unpacks the first `.ass`/`.ssa` (or
+`.srt`, which is converted to `.ass`), and runs it through the same normalizer
+and font embedder as everything else. Only single-episode uploads are listed:
+season packs contain several files and unpacking "the first one" could be a
+different episode.
+
+Without the secret the source contributes nothing — no key, no extra request.
+
+Other archives were checked, not assumed:
 
 | Candidate | Result |
 |---|---|
+| OpenSubtitles | API key searches, but `/download` and `/login` return `403 "You cannot consume this service"`; legacy `dl.opensubtitles.org` serves a bot challenge |
 | AniList GraphQL (titles) | `403` from Worker IPs |
 | Kitsunekko (Japanese `.ass`) | serves a challenge to Worker IPs |
 | Jimaku (Japanese) | `401` without an API key |
@@ -167,15 +190,13 @@ a Worker — checked, not assumed:
 | jsDelivr mirror of Kitsunekko | `403` (repository too large) |
 | AnimePahe, HiAnime, AnimeKai | `.vtt` inside the stream, or behind a challenge |
 
-To add a source, write a resolver that returns `{ url, lang, label }`, prefix the
-label with the source name, and add its host to `SUBTITLE_HOSTS` in `core.js`.
-Key-based providers (OpenSubtitles, SubDL, Jimaku) can be added the same way
-once a free API key is available; they serve mostly `.srt`, which this addon
-would convert to `.ass`.
+To add another source, write a resolver that returns `{ url, lang, label }`,
+prefix the label with the source name, and route its downloads through a Worker
+path like `/subdl/` so the key never reaches the player.
 
 ## Files
 
-- `core.js` — protocol logic, the fetch handler and the subtitle-host allowlist
+- `core.js` — protocol logic, the fetch handler, the Reanime/SubDL sources and the subtitle-host allowlist
 - `normalize.js` — fixed dialogue geometry (position/size), signs untouched
 - `font.js` — the embedded dialogue font (Gandhi Sans)
 - `index.js` — Node adapter (`node:http`)

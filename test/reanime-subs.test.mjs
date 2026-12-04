@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
+import zlib from "node:zlib";
 
 const { getSubtitles, parseId, parseSubtitleTracks, languageCode, MANIFEST, handleRequest } = await import(
   "../reanime-subs/core.js"
@@ -455,6 +456,191 @@ test("the /sub route retimes a file for a video it was not authored against", as
     // junk is ignored rather than breaking the track
     const junk = await (await handleRequest(new Request("https://addon.test" + base + "?shift=abc&rate=nope"))).text();
     assert.deepEqual(times(junk).slice(0, 1), ["0:00:01.00 -> 0:00:02.00"]);
+  } finally {
+    mock.restore();
+  }
+});
+
+// A real ZIP, so the Worker's own unpacking is what gets exercised.
+function zipOf(name, content) {
+  const data = Buffer.from(content, "utf8");
+  const deflated = zlib.deflateRawSync(data);
+  const nameBuf = Buffer.from(name, "utf8");
+  const local = Buffer.alloc(30);
+  local.writeUInt32LE(0x04034b50, 0);
+  local.writeUInt16LE(20, 4);
+  local.writeUInt16LE(8, 8);
+  local.writeUInt32LE(deflated.length, 18);
+  local.writeUInt32LE(data.length, 22);
+  local.writeUInt16LE(nameBuf.length, 26);
+  const central = Buffer.alloc(46);
+  central.writeUInt32LE(0x02014b50, 0);
+  central.writeUInt16LE(20, 4);
+  central.writeUInt16LE(20, 6);
+  central.writeUInt16LE(8, 10);
+  central.writeUInt32LE(deflated.length, 20);
+  central.writeUInt32LE(data.length, 24);
+  central.writeUInt16LE(nameBuf.length, 28);
+  central.writeUInt32LE(0, 42);
+  const centralOffset = 30 + nameBuf.length + deflated.length;
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(1, 8);
+  eocd.writeUInt16LE(1, 10);
+  eocd.writeUInt32LE(46 + nameBuf.length, 12);
+  eocd.writeUInt32LE(centralOffset, 16);
+  return Buffer.concat([local, nameBuf, deflated, central, nameBuf, eocd]);
+}
+
+test("SubDL tracks are listed and labelled, after the matched Reanime one", async () => {
+  const mock = mockFetch([
+    { match: "api.ani.zip", response: () => json({ titles: { en: "Jujutsu Kaisen" } }) },
+    {
+      match: "reanime.cz/api/flix/113415/1",
+      response: () => json({ success: true, servers: [{ dataLink: "https://flixcloud.cc/e/jjk?v=1" }] })
+    },
+    { match: "flixcloud.cc/e/jjk", response: () => embed(ASS_TRACKS) },
+    {
+      match: "api.subdl.com",
+      response: () =>
+        json({
+          status: true,
+          subtitles: [
+            {
+              name: "Jujutsu.Kaisen.S01E01.en.ass",
+              release_name: "Jujutsu Kaisen - 01 [1080p]",
+              language: "EN",
+              url: "/subtitle/111-222.zip?api_key=leaked",
+              season: 1,
+              episode: 1,
+              episode_from: 1,
+              episode_end: 1
+            },
+            { name: "Jujutsu.Kaisen.S01E01.en.srt", language: "EN", episode: 1, episode_from: 1, episode_end: 1, url: "/subtitle/333-444.zip" }
+          ]
+        })
+    }
+  ]);
+
+  try {
+    const subs = await getSubtitles("series", "anilist:113415:1", "https://addon.test", { SUBDL_API_KEY: "k" });
+    assert.equal(subs.length, 3, "the .srt is kept and converted, not dropped");
+    assert.equal(subs[0].label, "Reanime · English (Dialogue)");
+    assert.equal(subs[1].label, "SubDL · English (Jujutsu Kaisen - 01 [1080p])");
+    assert.equal(subs[1].url, "https://addon.test/subdl/111-222.ass");
+    assert.equal(subs[2].url, "https://addon.test/subdl/333-444.ass", "the .srt track is served as .ass");
+    assert.ok(!subs[1].url.includes("api_key"), "the key never reaches the player");
+
+    const asked = mock.calls.find((call) => call.url.includes("api.subdl.com"));
+    assert.ok(asked.url.includes("type=tv") && asked.url.includes("episode_number=1") && asked.url.includes("season_number=1"));
+  } finally {
+    mock.restore();
+  }
+});
+
+test("no SubDL key means no SubDL track and no extra request", async () => {
+  const mock = mockFetch([
+    {
+      match: "reanime.cz/api/flix/113415/1",
+      response: () => json({ success: true, servers: [{ dataLink: "https://flixcloud.cc/e/jjk?v=1" }] })
+    },
+    { match: "flixcloud.cc/e/jjk", response: () => embed(ASS_TRACKS) }
+  ]);
+  try {
+    const subs = await getSubtitles("series", "anilist:113415:1", "https://addon.test", {});
+    assert.equal(subs.length, 1);
+    assert.ok(!mock.calls.some((call) => call.url.includes("subdl")));
+  } finally {
+    mock.restore();
+  }
+});
+
+test("SubDL batches are not mistaken for the requested episode", async () => {
+  const mock = mockFetch([
+    { match: "api.ani.zip", response: () => json({ titles: { en: "Jujutsu Kaisen" } }) },
+    {
+      match: "reanime.cz/api/flix/113415/1",
+      response: () => json({ success: true, servers: [{ dataLink: "https://flixcloud.cc/e/jjk?v=1" }] })
+    },
+    { match: "flixcloud.cc/e/jjk", response: () => embed(ASS_TRACKS) },
+    {
+      match: "api.subdl.com",
+      response: () =>
+        json({
+          subtitles: [
+            // a season-2 file SubDL maps onto episode 1 — must be skipped
+            { name: "J.K.S01E53.en.zip", release_name: "JUJUTSU.KAISEN.S01E53.CR.WEB-DL", episode: 1, episode_from: 1, episode_end: 53, url: "/subtitle/1-1.zip" },
+            // a whole season — skipped
+            { name: "J.K.S01.en.zip", release_name: "Jujutsu.Kaisen.S01", episode: 0, episode_from: 0, episode_end: 0, full_season: true, url: "/subtitle/2-2.zip" },
+            // the actual episode, shipped as .srt — kept (converted later)
+            { name: "J.K.E01.en.srt", release_name: "Jujutsu Kaisen - 01", episode: 1, episode_from: 1, episode_end: 1, url: "/subtitle/3-3.zip" }
+          ]
+        })
+    }
+  ]);
+  try {
+    const subs = await getSubtitles("series", "anilist:113415:1", "https://addon.test", { SUBDL_API_KEY: "k" });
+    assert.equal(subs.length, 2, "one Reanime track plus only the real episode");
+    assert.equal(subs[1].url, "https://addon.test/subdl/3-3.ass");
+  } finally {
+    mock.restore();
+  }
+});
+
+test("a .srt inside a SubDL zip is converted to the same fixed look", async () => {
+  const srt = [
+    "1",
+    "00:00:01,000 --> 00:00:02,500",
+    "<i>Hello there</i>",
+    "",
+    "2",
+    "00:00:03,000 --> 00:00:04,000",
+    "Second line"
+  ].join("\n");
+  const mock = mockFetch([
+    { match: "dl.subdl.com/subtitle/9-9.zip", response: () => new Response(zipOf("x.en.srt", srt), { status: 200 }) }
+  ]);
+  try {
+    const response = await handleRequest(new Request("https://addon.test/subdl/9-9.ass"), { SUBDL_API_KEY: "k" });
+    const body = await response.text();
+    assert.ok(body.includes("Dialogue: 0,0:00:01.00,0:00:02.50,Default,,0,0,0,,{\\i1}Hello there{\\i0}"));
+    assert.ok(body.includes("Style: Default,Gandhi Sans,80,"));
+    const dialogue = body.split("\n").filter((line) => line.startsWith("Dialogue:"));
+    assert.ok(dialogue.every((line) => !line.includes("\\N")), "single-line cues stay single-line");
+  } finally {
+    mock.restore();
+  }
+});
+
+test("the /subdl route unpacks the zipped .ass and styles it", async () => {
+  const zip = zipOf("Jujutsu.Kaisen.S01E01.en.ass", ASS_SAMPLE);
+  const mock = mockFetch([
+    { match: "dl.subdl.com/subtitle/111-222.zip", response: () => new Response(zip, { status: 200 }) }
+  ]);
+
+  try {
+    const response = await handleRequest(
+      new Request("https://addon.test/subdl/111-222.ass"),
+      { SUBDL_API_KEY: "secret-key" }
+    );
+    assert.equal(response.status, 200);
+    const body = await response.text();
+    assert.ok(body.includes("Style: Default,Gandhi Sans,80,"), "normalized like every other track");
+    assert.ok(body.includes("Hello there"));
+    assert.ok(body.includes("\n[Fonts]\n"), "font still embedded");
+    assert.ok(mock.calls[0].url.includes("api_key=secret-key"), "the key comes from the environment");
+  } finally {
+    mock.restore();
+  }
+});
+
+test("the /subdl route refuses junk ids and runs without a key", async () => {
+  const mock = mockFetch([]);
+  try {
+    const bad = await handleRequest(new Request("https://addon.test/subdl/..%2Fetc.ass"), { SUBDL_API_KEY: "k" });
+    assert.equal(bad.status, 400);
+    const noKey = await handleRequest(new Request("https://addon.test/subdl/111-222.ass"), {});
+    assert.equal(noKey.status, 404);
   } finally {
     mock.restore();
   }
