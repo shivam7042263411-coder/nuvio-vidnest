@@ -85,7 +85,7 @@ var ARM_SOURCES = { kitsu: "kitsu", mal: "myanimelist", myanimelist: "myanimelis
 // Second mapper: ARM is tried first, ani.zip again if ARM is slow or down, so
 // one flaky service cannot empty every anime scrape at once.
 var ANIZIP_API = "https://api.ani.zip/mappings";
-var ANIZIP_KEYS = { kitsu: "kitsu_id", mal: "mal_id", myanimelist: "mal_id", anilist: "anilist_id", anidb: "anidb_id", tmdb: "themoviedb_id", themoviedb: "themoviedb_id" };
+var ANIZIP_KEYS = { kitsu: "kitsu_id", mal: "mal_id", myanimelist: "mal_id", anilist: "anilist_id", anidb: "anidb_id", thetvdb: "thetvdb_id", imdb: "imdb_id", tmdb: "themoviedb_id", themoviedb: "themoviedb_id" };
 var TMDB_KEY = "1865f43a0549ca50d341dd9ab8b29f49";
 
 // { tmdb, season } from ARM, then ani.zip. null when neither maps the id.
@@ -138,26 +138,51 @@ function episodeFromVideoId(rawId) {
   return match ? Number(match[1]) : 0;
 }
 
-// Anime ids resolve through ARM, then ani.zip. Both must be down to resolve to
-// nothing.
-async function resolveId(rawId) {
+// Any id Nuvio can pass -> { source, value }. Sources: tmdb, thetvdb, imdb,
+// kitsu, mal, anilist, anidb.
+function parseAnyId(rawId) {
   var raw = String(rawId == null ? "" : rawId).trim();
-  var id = raw.replace(/^(tmdb|movie|series)[:/]/i, "");
-  if (/^\d+$/.test(id)) return { id: id, anime: false, season: 1 };
-
-  var match = /^([a-z-]+):(.+)$/i.exec(id);
-  var source = match ? match[1].toLowerCase() : "";
-  var value = (match ? match[2] : id).split(":")[0].split("/")[0];
-
-  if (ARM_SOURCES[source]) {
-    var mapped = await animeMapping(source, value);
-    if (mapped) return { id: mapped.tmdb, anime: true, season: mapped.season };
-    return { id: "", anime: true, season: 1 };
+  if (!raw) return null;
+  var m = /^(tmdb|movie|series)[:/](\d+)/i.exec(raw);
+  if (m) return { source: "tmdb", value: m[2] };
+  if (/^\d+$/.test(raw)) return { source: "tmdb", value: raw };
+  m = /^([a-z-]+)[:/](.+)$/i.exec(raw);
+  if (m) {
+    var source = m[1].toLowerCase();
+    var value = m[2].split(/[:\/]/)[0].trim();
+    if (source === "myanimelist") source = "mal";
+    if (source === "tvdb" || source === "thetvdb") source = "thetvdb";
+    if (source === "imdb") {
+      var t = /(tt\d{5,})/i.exec(value);
+      if (t) value = t[1];
+    }
+    return { source: source, value: value };
   }
-  if (source === "tvdb" && isPositiveInt(value)) return { id: await tmdbFind("tvdb_id", value), anime: false, season: 1 };
+  var tt = /(tt\d{5,})/i.exec(raw);
+  return tt ? { source: "imdb", value: tt[1] } : null;
+}
 
-  var imdb = /(tt\d{5,})/i.exec(id);
-  return { id: imdb ? await tmdbFind("imdb_id", imdb[1]) : "", anime: false, season: 1 };
+// Resolve any id to a TMDB id. Anime goes through ARM then ani.zip; TVDB/IMDb
+// try TMDB's own find first, then ani.zip; anything else falls back to ani.zip.
+async function resolveId(rawId) {
+  var parsed = parseAnyId(rawId);
+  if (!parsed) return { id: "", anime: false, season: 1 };
+  var source = parsed.source;
+  var value = parsed.value;
+  if (source === "tmdb") return { id: value, anime: false, season: 1 };
+
+  var anime = Object.prototype.hasOwnProperty.call(ARM_SOURCES, source);
+  if (source === "thetvdb") {
+    var byTvdb = await tmdbFind("tvdb_id", value);
+    if (byTvdb) return { id: byTvdb, anime: anime, season: 1 };
+  }
+  if (source === "imdb") {
+    var byImdb = await tmdbFind("imdb_id", value);
+    if (byImdb) return { id: byImdb, anime: anime, season: 1 };
+  }
+  var mapped = await animeMapping(source, value);
+  if (mapped) return { id: mapped.tmdb, anime: anime, season: mapped.season };
+  return { id: "", anime: anime, season: 1 };
 }
 
 // Anime catalogues number episodes within a single entry (Naruto: 1..220 in

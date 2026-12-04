@@ -500,3 +500,20 @@ test("falls back to ani.zip when ARM is down", async () => {
     mock.restore();
   }
 });
+
+test("resolves a TVDB id through ani.zip when TMDB find misses", async () => {
+  const mock = mockFetch([
+    { match: "api.themoviedb.org/3/find/431162", response: () => json({ tv_results: [] }) },
+    { match: "api.ani.zip/mappings", response: () => json({ mappings: { themoviedb_id: "220542" } }) },
+    enc,
+    { match: "/tv/HASH123/1/1", response: () => json(payload({ 1080: quality("https://cdn/1080.mp4") })) }
+  ]);
+
+  try {
+    const streams = await getStreams("tvdb:431162:1:1", "tv", 1, 1);
+    assert.equal(streams.length, 1);
+    assert.ok(mock.calls.some((c) => c.url.includes("thetvdb_id=431162")));
+  } finally {
+    mock.restore();
+  }
+});

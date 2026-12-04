@@ -22,7 +22,7 @@ var ARM_API = "https://arm.haglund.dev/api/v2/ids";
 // TMDB ids map through ani.zip too, so a TMDB catalogue reaches MAL as well.
 var ARM_SOURCES = { kitsu: "kitsu", mal: "myanimelist", myanimelist: "myanimelist", anilist: "anilist", anidb: "anidb" };
 var ANIZIP_API = "https://api.ani.zip/mappings";
-var ANIZIP_KEYS = { kitsu: "kitsu_id", mal: "mal_id", myanimelist: "mal_id", anilist: "anilist_id", anidb: "anidb_id", tmdb: "themoviedb_id", themoviedb: "themoviedb_id" };
+var ANIZIP_KEYS = { kitsu: "kitsu_id", mal: "mal_id", myanimelist: "mal_id", anilist: "anilist_id", anidb: "anidb_id", thetvdb: "thetvdb_id", imdb: "imdb_id", tmdb: "themoviedb_id", themoviedb: "themoviedb_id" };
 
 // MegaPlay's fixed source-encryption key/iv, zero-padded to the AES sizes.
 var SOURCE_ENC_KEY = "i?LMTAx0Q6,:}50U";
@@ -95,20 +95,41 @@ async function mapAnime(source, value) {
   }
 }
 
-// "kitsu:11:45" / "mal:20" / "anilist:110277:1" -> a MyAnimeList id. A TMDB id
-// (bare number or tmdb:<id>) maps too, but only for a series request, so a
-// plain TMDB movie does not spend a request here.
-async function resolveMalId(rawId, allowTmdb) {
+// Any id Nuvio can pass -> { source, value }. Sources: tmdb, thetvdb, imdb,
+// kitsu, mal, anilist, anidb.
+function parseAnyId(rawId) {
   var raw = String(rawId == null ? "" : rawId).trim();
-  var match = /^([a-z-]+):(\d+)(?::\d+)*$/i.exec(raw);
-  var source = match ? match[1].toLowerCase() : "";
-  var value = match ? match[2] : raw;
-  if (!match) {
-    if (!allowTmdb || !/^\d+$/.test(raw)) return "";
-    source = "tmdb";
+  if (!raw) return null;
+  var m = /^(tmdb|movie|series)[:/](\d+)/i.exec(raw);
+  if (m) return { source: "tmdb", value: m[2] };
+  if (/^\d+$/.test(raw)) return { source: "tmdb", value: raw };
+  m = /^([a-z-]+)[:/](.+)$/i.exec(raw);
+  if (m) {
+    var source = m[1].toLowerCase();
+    var value = m[2].split(/[:\/]/)[0].trim();
+    if (source === "myanimelist") source = "mal";
+    if (source === "tvdb" || source === "thetvdb") source = "thetvdb";
+    if (source === "imdb") {
+      var t = /(tt\d{5,})/i.exec(value);
+      if (t) value = t[1];
+    }
+    return { source: source, value: value };
   }
-  if (source === "mal" || source === "myanimelist") return value;
-  if (!ARM_SOURCES[source] && source !== "tmdb" && source !== "themoviedb") return "";
+  var tt = /(tt\d{5,})/i.exec(raw);
+  return tt ? { source: "imdb", value: tt[1] } : null;
+}
+
+// Any id -> a MyAnimeList id. Anime sources map through ARM then ani.zip;
+// TMDB/TVDB/IMDb through ani.zip; a MAL id is used directly. A bare TMDB id
+// only maps for a series request, so a plain movie spends no request.
+async function resolveMalId(rawId, allowTmdb) {
+  var parsed = parseAnyId(rawId);
+  if (!parsed) return "";
+  var source = parsed.source;
+  var value = parsed.value;
+  if (source === "mal") return value;
+  if (source === "tmdb" && !allowTmdb && !/^tmdb[:/]/i.test(String(rawId == null ? "" : rawId).trim())) return "";
+  if (!ARM_SOURCES[source] && !ANIZIP_KEYS[source]) return "";
   return await mapAnime(source, value);
 }
 

@@ -268,3 +268,21 @@ test("falls back to ani.zip when ARM is down", async () => {
     mock.restore();
   }
 });
+
+test("resolves a TVDB id and an IMDb id through ani.zip", async () => {
+  for (const [rawId, param] of [["tvdb:431162", "thetvdb_id=431162"], ["imdb:tt26743760:1:1", "imdb_id=tt26743760"]]) {
+    const mock = mockFetch([
+      { match: "api.ani.zip/mappings", response: () => json({ mappings: { mal_id: 54492 } }) },
+      { match: "/stream/mal/54492/1/sub", response: () => page(5000) },
+      { match: "/stream/getSources", response: () => sources("https://cdn.example/anime/x/master.m3u8") },
+      { match: "master.m3u8", response: () => new Response(master, { status: 200 }) }
+    ]);
+    try {
+      const rows = await getStreams(rawId, "tv", 1, 1);
+      assert.equal(rows.length, 1, rawId);
+      assert.ok(mock.calls.some((c) => c.url.includes(param)), rawId + " should query " + param);
+    } finally {
+      mock.restore();
+    }
+  }
+});

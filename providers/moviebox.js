@@ -6921,7 +6921,7 @@ var CryptoJS = (function () { var module = { exports: {} }; var exports = module
   // Second mapper: ARM first, ani.zip again if ARM is slow or down, so one
   // flaky service cannot empty every anime scrape at once.
   var ANIZIP_API = "https://api.ani.zip/mappings";
-  var ANIZIP_KEYS = { kitsu: "kitsu_id", mal: "mal_id", myanimelist: "mal_id", anilist: "anilist_id", anidb: "anidb_id" };
+  var ANIZIP_KEYS = { kitsu: "kitsu_id", mal: "mal_id", myanimelist: "mal_id", anilist: "anilist_id", anidb: "anidb_id", thetvdb: "thetvdb_id", imdb: "imdb_id", tmdb: "themoviedb_id" };
 
   // { tmdb, season } from ARM, then ani.zip; null when neither maps the id.
   function animeMapping(source, value) {
@@ -6969,24 +6969,49 @@ var CryptoJS = (function () { var module = { exports: {} }; var exports = module
     });
   }
 
+  // Any id -> { source, value } (tmdb, thetvdb, imdb, kitsu, mal, anilist, anidb).
+  function parseAnyId(rawId) {
+    var raw = String(rawId == null ? "" : rawId).trim();
+    if (!raw) return null;
+    var m = /^(tmdb|movie|series)[:/](\d+)/i.exec(raw);
+    if (m) return { source: "tmdb", value: m[2] };
+    if (/^\d+$/.test(raw)) return { source: "tmdb", value: raw };
+    m = /^([a-z-]+)[:/](.+)$/i.exec(raw);
+    if (m) {
+      var source = m[1].toLowerCase();
+      var value = m[2].split(/[:\/]/)[0].trim();
+      if (source === "myanimelist") source = "mal";
+      if (source === "tvdb" || source === "thetvdb") source = "thetvdb";
+      if (source === "imdb") {
+        var t = /(tt\d{5,})/i.exec(value);
+        if (t) value = t[1];
+      }
+      return { source: source, value: value };
+    }
+    var tt = /(tt\d{5,})/i.exec(raw);
+    return tt ? { source: "imdb", value: tt[1] } : null;
+  }
+
+  // Any id -> a TMDB id: direct for TMDB, TMDB find then ani.zip for TVDB/IMDb,
+  // ARM then ani.zip for anime sources.
   function resolveMbTmdbId(rawId) {
-    var id = String(rawId == null ? "" : rawId).trim().replace(/^(tmdb|movie|series)[:/]/i, "");
-    if (!id) return Promise.resolve("");
-    if (/^\d+$/.test(id)) return Promise.resolve(id);
-
-    var m = /^([a-z-]+):(.+)$/i.exec(id);
-    var source = m ? m[1].toLowerCase() : "";
-    var value = (m ? m[2] : id).split(":")[0].split("/")[0];
-
-    if (ARM_SOURCES[source]) {
+    var parsed = parseAnyId(rawId);
+    if (!parsed) return Promise.resolve("");
+    if (parsed.source === "tmdb") return Promise.resolve(parsed.value);
+    var source = parsed.source;
+    var value = parsed.value;
+    function zip() {
       return animeMapping(source, value).then(function (mapped) {
         return mapped ? mapped.tmdb : "";
       });
     }
-    if (source === "tvdb" && /^\d+$/.test(value)) return mbTmdbFind("tvdb_id", value);
-
-    var imdb = /(tt\d{5,})/i.exec(id);
-    return imdb ? mbTmdbFind("imdb_id", imdb[1]) : Promise.resolve("");
+    if (source === "thetvdb") {
+      return mbTmdbFind("tvdb_id", value).then(function (id) { return id || zip(); });
+    }
+    if (source === "imdb") {
+      return mbTmdbFind("imdb_id", value).then(function (id) { return id || zip(); });
+    }
+    return zip();
   }
 
   function resolveTitle(tmdbId, mediaType) {

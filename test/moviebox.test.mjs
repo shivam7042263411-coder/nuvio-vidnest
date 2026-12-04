@@ -593,3 +593,34 @@ test("falls back to ani.zip when ARM is down", async () => {
     globalThis.fetch = original;
   }
 });
+
+test("resolves an IMDb id through ani.zip when TMDB find misses", async () => {
+  const original = globalThis.fetch;
+  const seen = [];
+  globalThis.fetch = async (url) => {
+    const target = String(url);
+    seen.push(target);
+    if (target.includes("/3/find/tt26743760")) {
+      return new Response(JSON.stringify({ tv_results: [], movie_results: [] }), {
+        status: 200,
+        headers: { "content-type": "application/json" }
+      });
+    }
+    if (target.includes("api.ani.zip/mappings")) {
+      return new Response(JSON.stringify({ mappings: { themoviedb_id: "220542" } }), {
+        status: 200,
+        headers: { "content-type": "application/json" }
+      });
+    }
+    return new Response("{}", { status: 200, headers: { "content-type": "application/json" } });
+  };
+
+  try {
+    const { getStreams } = require("../providers/moviebox.js");
+    assert.deepEqual(await getStreams("imdb:tt26743760:1:1", "movie"), []);
+    assert.ok(seen.some((u) => u.includes("api.ani.zip") && u.includes("imdb_id=tt26743760")));
+    assert.ok(seen.some((u) => u.includes("/3/movie/220542")));
+  } finally {
+    globalThis.fetch = original;
+  }
+});
