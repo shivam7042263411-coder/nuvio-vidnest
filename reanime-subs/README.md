@@ -169,11 +169,18 @@ key stays in the request to SubDL.
 npx wrangler secret put SUBDL_API_KEY
 ```
 
-`/subdl/<id>.ass` fetches that upload's ZIP, unpacks the first `.ass`/`.ssa` (or
-`.srt`, which is converted to `.ass`), and runs it through the same normalizer
-and font embedder as everything else. Only single-episode uploads are listed:
-season packs contain several files and unpacking "the first one" could be a
-different episode.
+Only genuine `.ass`/`.ssa` uploads are listed. SubDL calls every upload `.zip`,
+so the archive's own index is read with a ranged request (its last ~96 KB) to
+see the real file names before a track is offered: `.srt`-only uploads, season
+packs and dead links never appear. Season packs are skipped for a second reason
+too — unpacking "the first file" could be a different episode.
+
+`/subdl/<id>.ass` then downloads that upload, unpacks its first `.ass`/`.ssa`,
+and runs it through the same normalizer and font embedder as everything else.
+Both routes refuse a body that is not an ASS script (an HTML error page, a
+stale link), so the player is never handed a track that renders nothing. A
+dialogue-only upload with no `[Script Info]`/styles is repaired by supplying
+just those two sections; everything else is left as authored.
 
 Without the secret the source contributes nothing — no key, no extra request.
 
@@ -207,5 +214,6 @@ path like `/subdl/` so the key never reaches the player.
 
 - Reanime must carry the title. Nothing is returned for a show it does not host.
 - Only English tracks are returned. Reanime marks the canonical full track `default:true`; it is listed first.
+- Tracks are `.ass`/`.ssa` only, and only ones that actually contain dialogue: an `.srt` upload is not listed, and a file with no `Dialogue:` line is not served.
 - A small constant offset can still appear when Reanime's subtitle release differs from the video release you play (TV vs BluRay, different encode). Several English entries are returned when Reanime has them, so try the next one — the mismatched release is the cause, not the addon.
 - A multi-season show that AniList does not chain by SEQUEL relations may resolve to the wrong season.

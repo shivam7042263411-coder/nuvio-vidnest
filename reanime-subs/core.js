@@ -322,6 +322,11 @@ function shortHash(text) {
 const SUBDL_API = "https://api.subdl.com/api/v1/subtitles";
 const SUBDL_FILE = "https://dl.subdl.com";
 const SUBDL_MAX_TRACKS = 3;
+// Rows probed per search; each costs one ranged read of the archive index.
+// A search returns at most 10 rows, so probe all of them: the .ass uploads are
+// not always the first ones.
+const SUBDL_PROBE_MAX = 10;
+const ZIP_TAIL = 96 * 1024;
 // A 15 MB .ass exists; refuse anything absurd rather than inflate it.
 const SUBDL_MAX_BYTES = 30 * 1024 * 1024;
 
@@ -381,12 +386,76 @@ async function subdlTracks(titles, mediaType, season, episode, env) {
     if (!id) continue;
     tracks.push({
       id: id,
-      ext: /\.ssa$/i.test(name) ? ".ssa" : ".ass",
       label: "English (" + release.replace(/\.(ass|ssa)$/i, "").slice(0, 70) + ")"
     });
-    if (tracks.length >= SUBDL_MAX_TRACKS) break;
+    if (tracks.length >= SUBDL_PROBE_MAX) break;
   }
-  return tracks;
+
+  // SubDL calls every upload ".zip", so a row can be .srt-only or already gone.
+  // Read each archive's index (a ranged request, not the whole file) and keep
+  // only the ones that really hold an .ass/.ssa.
+  const checked = await Promise.all(
+    tracks.map(async (track) => {
+      const url = SUBDL_FILE + "/subtitle/" + track.id + ".zip?api_key=" + encodeURIComponent(key);
+      const names = await zipEntryNames(url).catch(() => null);
+      const entry = (names || []).find((entryName) => /\.(ass|ssa)$/i.test(entryName));
+      return entry ? { ...track, ext: /\.ssa$/i.test(entry) ? ".ssa" : ".ass" } : null;
+    })
+  );
+  return checked.filter(Boolean).slice(0, SUBDL_MAX_TRACKS);
+}
+
+// The archive's index sits at its end, so its last chunk is enough to list the
+// files inside without downloading the subtitle. Falls back to a full body when
+// the server ignores Range.
+async function zipEntryNames(url) {
+  const response = await fetch(url, { headers: { "User-Agent": UA, Range: "bytes=-" + ZIP_TAIL } });
+  if (!response.ok) return null;
+  let bytes = new Uint8Array(await response.arrayBuffer());
+  let base = 0;
+  if (response.status === 206) {
+    const total = /\/(\d+)$/.exec(response.headers.get("content-range") || "");
+    if (!total) return null;
+    base = Number(total[1]) - bytes.length;
+  }
+  let view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const dir = zipDirectory(view);
+  if (!dir) return null;
+
+  if (dir.offset < base) {
+    // The index did not fit in the tail chunk; ask for exactly it.
+    const index = await fetch(url, {
+      headers: { "User-Agent": UA, Range: "bytes=" + dir.offset + "-" + (dir.offset + dir.size - 1) }
+    });
+    if (!index.ok) return null;
+    bytes = new Uint8Array(await index.arrayBuffer());
+    base = dir.offset;
+    view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  }
+
+  const names = [];
+  let at = dir.offset - base;
+  for (let n = 0; n < dir.count; n++) {
+    if (at + 46 > bytes.length || view.getUint32(at, true) !== 0x02014b50) break;
+    const nameLength = view.getUint16(at + 28, true);
+    names.push(new TextDecoder().decode(bytes.subarray(at + 46, at + 46 + nameLength)));
+    at += 46 + nameLength + view.getUint16(at + 30, true) + view.getUint16(at + 32, true);
+  }
+  return names;
+}
+
+// End-of-central-directory record: entry count and where the index starts.
+function zipDirectory(view) {
+  for (let i = view.byteLength - 22; i >= 0; i--) {
+    if (view.getUint32(i, true) === 0x06054b50) {
+      return {
+        count: view.getUint16(i + 10, true),
+        size: view.getUint32(i + 12, true),
+        offset: view.getUint32(i + 16, true)
+      };
+    }
+  }
+  return null;
 }
 
 // Minimal ZIP reader: first .ass/.ssa entry, stored or deflated.
@@ -414,7 +483,7 @@ async function unzipFirstSubtitle(buffer) {
     const localAt = view.getUint32(at + 42, true);
     const name = new TextDecoder().decode(bytes.subarray(at + 46, at + 46 + nameLength));
     at += 46 + nameLength + extraLength + commentLength;
-    if (!/\.(ass|ssa|srt)$/i.test(name)) continue;
+    if (!/\.(ass|ssa)$/i.test(name)) continue;
 
     const localName = view.getUint16(localAt + 26, true);
     const localExtra = view.getUint16(localAt + 28, true);
@@ -430,50 +499,9 @@ async function unzipFirstSubtitle(buffer) {
       continue;
     }
     if (text.length > SUBDL_MAX_BYTES) throw new Error("subtitle too large");
-    return { text: text, ext: (/\.(ass|ssa|srt)$/i.exec(name) || [])[1].toLowerCase() };
+    return text;
   }
   throw new Error("no subtitle inside the zip");
-}
-
-// Uploads are sometimes .srt. There is no style to lose, so it is emitted as
-// .ass and then given the same fixed look as every other track.
-function srtToAss(srt) {
-  // ASS wants centiseconds; SRT carries milliseconds.
-  const clock = (stamp) => {
-    const [h, m, rest] = stamp.trim().split(":");
-    const [sec, ms] = rest.replace(",", ".").split(".");
-    return Number(h) + ":" + m.padStart(2, "0") + ":" + sec.padStart(2, "0") + "." + (ms || "0").padEnd(3, "0").slice(0, 2);
-  };
-  const cues = [];
-  for (const block of String(srt).replace(/\r/g, "").split(/\n{2,}/)) {
-    const lines = block.split("\n").filter((line) => line.trim());
-    if (!lines.length) continue;
-    const at = lines.findIndex((line) => line.includes("-->"));
-    if (at < 0) continue;
-    const [start, end] = lines[at].split("-->");
-    const text = lines
-      .slice(at + 1)
-      .join("\N")
-      .replace(/<\/?i>/gi, (tag) => (tag[1] === "/" ? "{\\i0}" : "{\\i1}"))
-      .replace(/<\/?b>/gi, (tag) => (tag[1] === "/" ? "{\\b0}" : "{\\b1}"))
-      .replace(/<[^>]+>/g, "");
-    if (!text) continue;
-    cues.push("Dialogue: 0," + clock(start) + "," + clock(end) + ",Default,,0,0,0,," + text);
-  }
-  return [
-    "[Script Info]",
-    "ScriptType: v4.00+",
-    "PlayResX: 1920",
-    "PlayResY: 1080",
-    "WrapStyle: 0",
-    "[V4+ Styles]",
-    "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
-    "Style: Default,Gandhi Sans,80,&H00FFFFFF,&H000000FF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,4,0,2,10,10,60,1",
-    "[Events]",
-    "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text"
-  ]
-    .concat(cues)
-    .join("\n");
 }
 
 // /subdl/<id>.ass — fetch that upload, unpack it, style it, serve it.
@@ -487,8 +515,8 @@ async function subdlResponse(url, env) {
       headers: { "User-Agent": UA }
     });
     if (!response.ok) return new Response("", { status: 502 });
-    const found = await unzipFirstSubtitle(await response.arrayBuffer());
-    const text = found.ext === "srt" ? srtToAss(found.text) : found.text;
+    const text = ensureAssHeader(await unzipFirstSubtitle(await response.arrayBuffer()));
+    if (!looksLikeAss(text)) return new Response("", { status: 502 });
     return new Response(embedAssFont(normalizeAss(text)), {
       headers: {
         "Content-Type": "text/plain; charset=utf-8",
@@ -643,6 +671,32 @@ function retimeAss(text, shift, rate) {
 // upstream file, rewrite its geometry, embed the dialogue font, retime if asked,
 // and return it. Only the subtitle CDN may be fetched, so the Worker cannot be
 // used as an open proxy.
+// A track is only served when it really is a subtitle script: an HTML error
+// page or a stale link must never reach the player as "subtitles".
+function looksLikeAss(text) {
+  return /^\[Script Info\]/im.test(text) && /^Dialogue:/m.test(text);
+}
+
+// Some uploads are dialogue-only — no [Script Info], no styles — so the fixed
+// look would have nothing to rewrite. Supply the missing header, and only that.
+const ASS_HEADER = "[Script Info]\nScriptType: v4.00+\nPlayResX: 1920\nPlayResY: 1080\nWrapStyle: 0\n";
+const ASS_FORMAT =
+  "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding";
+const ASS_STYLE =
+  "Style: Default,Gandhi Sans,80,&H00FFFFFF,&H000000FF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,4,0,2,10,10,60,1";
+
+function ensureAssHeader(text) {
+  let body = String(text).replace(/^\uFEFF/, "");
+  if (!/^\[Script Info\]/im.test(body)) body = ASS_HEADER + body;
+  if (/^Style:\s*Default,/im.test(body)) return body;
+  if (/^\[V4\+ Styles\]/im.test(body)) {
+    return body.replace(/^(\[V4\+ Styles\][^\n]*\nFormat:[^\n]*\n)/im, "$1" + ASS_STYLE + "\n");
+  }
+  const block = "[V4+ Styles]\n" + ASS_FORMAT + "\n" + ASS_STYLE + "\n\n";
+  const at = body.search(/^\[Events\]/im);
+  return at < 0 ? body + "\n" + block : body.slice(0, at) + block + body.slice(at);
+}
+
 async function subtitleResponse(url) {
   try {
     const pathname = url.pathname;
@@ -652,7 +706,8 @@ async function subtitleResponse(url) {
     const shift = Number(url.searchParams.get("shift")) || 0;
     const asked = Number(url.searchParams.get("rate"));
     const rate = asked > 0 && asked !== Infinity ? asked : 1;
-    const text = await request(upstream, {}, SUB_TIMEOUT_MS);
+    const text = ensureAssHeader(await request(upstream, {}, SUB_TIMEOUT_MS));
+    if (!looksLikeAss(text)) return new Response("", { status: 502 });
     return new Response(embedAssFont(normalizeAss(retimeAss(text, shift, rate))), {
       headers: {
         "Content-Type": "text/plain; charset=utf-8",

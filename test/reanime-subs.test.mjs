@@ -519,20 +519,26 @@ test("SubDL tracks are listed and labelled, after the matched Reanime one", asyn
             { name: "Jujutsu.Kaisen.S01E01.en.srt", language: "EN", episode: 1, episode_from: 1, episode_end: 1, url: "/subtitle/333-444.zip" }
           ]
         })
-    }
+    },
+    // the real archive holds the .ass
+    { match: "dl.subdl.com/subtitle/111-222.zip", response: () => new Response(zipOf("Jujutsu.Kaisen.S01E01.en.ass", ASS_SAMPLE), { status: 200 }) },
+    // this one is srt-only, so it must not be listed
+    { match: "dl.subdl.com/subtitle/333-444.zip", response: () => new Response(zipOf("Jujutsu.Kaisen.S01E01.en.srt", "1\n00:00:01,000 --> 00:00:02,000\nHi"), { status: 200 }) }
   ]);
 
   try {
     const subs = await getSubtitles("series", "anilist:113415:1", "https://addon.test", { SUBDL_API_KEY: "k" });
-    assert.equal(subs.length, 3, "the .srt is kept and converted, not dropped");
+    assert.equal(subs.length, 2, "the .srt upload is dropped, not listed");
     assert.equal(subs[0].label, "Reanime · English (Dialogue)");
     assert.equal(subs[1].label, "SubDL · English (Jujutsu Kaisen - 01 [1080p])");
     assert.equal(subs[1].url, "https://addon.test/subdl/111-222.ass");
-    assert.equal(subs[2].url, "https://addon.test/subdl/333-444.ass", "the .srt track is served as .ass");
     assert.ok(!subs[1].url.includes("api_key"), "the key never reaches the player");
 
     const asked = mock.calls.find((call) => call.url.includes("api.subdl.com"));
     assert.ok(asked.url.includes("type=tv") && asked.url.includes("episode_number=1") && asked.url.includes("season_number=1"));
+
+    const probe = mock.calls.find((call) => call.url.includes("dl.subdl.com/subtitle/111-222.zip"));
+    assert.equal(probe.options.headers.Range, "bytes=-98304", "the index is read with a ranged request, not a full download");
   } finally {
     mock.restore();
   }
@@ -572,41 +578,76 @@ test("SubDL batches are not mistaken for the requested episode", async () => {
             { name: "J.K.S01E53.en.zip", release_name: "JUJUTSU.KAISEN.S01E53.CR.WEB-DL", episode: 1, episode_from: 1, episode_end: 53, url: "/subtitle/1-1.zip" },
             // a whole season — skipped
             { name: "J.K.S01.en.zip", release_name: "Jujutsu.Kaisen.S01", episode: 0, episode_from: 0, episode_end: 0, full_season: true, url: "/subtitle/2-2.zip" },
-            // the actual episode, shipped as .srt — kept (converted later)
+            // the actual episode, shipped as .srt — not an .ass/.ssa, so dropped
             { name: "J.K.E01.en.srt", release_name: "Jujutsu Kaisen - 01", episode: 1, episode_from: 1, episode_end: 1, url: "/subtitle/3-3.zip" }
           ]
         })
-    }
+    },
+    { match: "dl.subdl.com/subtitle/3-3.zip", response: () => new Response(zipOf("J.K.E01.en.srt", "1\n00:00:01,000 --> 00:00:02,000\nHi"), { status: 200 }) }
   ]);
   try {
     const subs = await getSubtitles("series", "anilist:113415:1", "https://addon.test", { SUBDL_API_KEY: "k" });
-    assert.equal(subs.length, 2, "one Reanime track plus only the real episode");
-    assert.equal(subs[1].url, "https://addon.test/subdl/3-3.ass");
+    assert.equal(subs.length, 1, "only Reanime is left: batches and srt-only uploads are skipped");
   } finally {
     mock.restore();
   }
 });
 
-test("a .srt inside a SubDL zip is converted to the same fixed look", async () => {
-  const srt = [
-    "1",
-    "00:00:01,000 --> 00:00:02,500",
-    "<i>Hello there</i>",
-    "",
-    "2",
-    "00:00:03,000 --> 00:00:04,000",
-    "Second line"
+test("a dialogue-only .ass (no header) gets the fixed style instead of failing", async () => {
+  const partial = [
+    "[Events]",
+    "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
+    "Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,Hello there"
   ].join("\n");
   const mock = mockFetch([
-    { match: "dl.subdl.com/subtitle/9-9.zip", response: () => new Response(zipOf("x.en.srt", srt), { status: 200 }) }
+    { match: "dl.subdl.com/subtitle/7-7.zip", response: () => new Response(zipOf("x.en.ass", partial), { status: 200 }) }
+  ]);
+  try {
+    const response = await handleRequest(new Request("https://addon.test/subdl/7-7.ass"), { SUBDL_API_KEY: "k" });
+    assert.equal(response.status, 200);
+    const body = await response.text();
+    assert.ok(body.includes("Style: Default,Gandhi Sans,80,"), "a style is supplied when the upload has none");
+    assert.ok(body.includes("Hello there"));
+    assert.ok(body.includes("[Script Info]") && body.includes("[Fonts]"));
+  } finally {
+    mock.restore();
+  }
+});
+
+test("an srt-only zip is not served, and a dead upload is not listed", async () => {
+  const mock = mockFetch([
+    { match: "dl.subdl.com/subtitle/9-9.zip", response: () => new Response(zipOf("x.en.srt", "1\n00:00:01,000 --> 00:00:02,000\nHi"), { status: 200 }) }
   ]);
   try {
     const response = await handleRequest(new Request("https://addon.test/subdl/9-9.ass"), { SUBDL_API_KEY: "k" });
-    const body = await response.text();
-    assert.ok(body.includes("Dialogue: 0,0:00:01.00,0:00:02.50,Default,,0,0,0,,{\\i1}Hello there{\\i0}"));
-    assert.ok(body.includes("Style: Default,Gandhi Sans,80,"));
-    const dialogue = body.split("\n").filter((line) => line.startsWith("Dialogue:"));
-    assert.ok(dialogue.every((line) => !line.includes("\\N")), "single-line cues stay single-line");
+    assert.equal(response.status, 502, "no .ass inside, nothing to serve");
+  } finally {
+    mock.restore();
+  }
+});
+
+test("a listed SubDL upload that has gone missing is skipped", async () => {
+  const mock = mockFetch([
+    { match: "api.ani.zip", response: () => json({ titles: { en: "Jujutsu Kaisen" } }) },
+    {
+      match: "reanime.cz/api/flix/113415/1",
+      response: () => json({ success: true, servers: [{ dataLink: "https://flixcloud.cc/e/jjk?v=1" }] })
+    },
+    { match: "flixcloud.cc/e/jjk", response: () => embed(ASS_TRACKS) },
+    {
+      match: "api.subdl.com",
+      response: () =>
+        json({
+          subtitles: [
+            { name: "J.K.E01.en.zip", release_name: "Jujutsu Kaisen - 01", episode: 1, episode_from: 1, episode_end: 1, url: "/subtitle/404-404.zip" }
+          ]
+        })
+    },
+    { match: "dl.subdl.com/subtitle/404-404.zip", response: () => new Response("", { status: 404 }) }
+  ]);
+  try {
+    const subs = await getSubtitles("series", "anilist:113415:1", "https://addon.test", { SUBDL_API_KEY: "k" });
+    assert.equal(subs.length, 1, "a 404 upload never becomes a track");
   } finally {
     mock.restore();
   }
@@ -641,6 +682,20 @@ test("the /subdl route refuses junk ids and runs without a key", async () => {
     assert.equal(bad.status, 400);
     const noKey = await handleRequest(new Request("https://addon.test/subdl/111-222.ass"), {});
     assert.equal(noKey.status, 404);
+  } finally {
+    mock.restore();
+  }
+});
+
+test("the /sub route refuses a 200 that is not an ASS script", async () => {
+  const mock = mockFetch([
+    { match: "fetch2.subtites4you.com", response: () => new Response("<html>not found</html>", { status: 200 }) }
+  ]);
+  try {
+    const response = await handleRequest(
+      new Request("https://addon.test/sub/" + encodeURIComponent("https://fetch2.subtites4you.com/x.ass") + ".ass")
+    );
+    assert.equal(response.status, 502);
   } finally {
     mock.restore();
   }
