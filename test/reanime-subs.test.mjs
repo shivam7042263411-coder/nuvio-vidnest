@@ -425,6 +425,41 @@ test("the /sub route keeps a provider's query string intact", async () => {
   }
 });
 
+test("the /sub route retimes a file for a video it was not authored against", async () => {
+  const upstream = "https://fetch2.subtites4you.com/subtitles/r/r_eng_1.ass";
+  const mock = mockFetch([{ match: upstream, response: () => new Response(ASS_SAMPLE, { status: 200 }) }]);
+  const times = (body) =>
+    body
+      .split("\n")
+      .filter((line) => line.startsWith("Dialogue:"))
+      .map((line) => line.split(",").slice(1, 3).join(" -> "));
+
+  try {
+    const base = "/sub/" + encodeURIComponent(upstream) + ".ass";
+
+    // untouched: the cue keeps the timing the release shipped
+    const plain = await (await handleRequest(new Request("https://addon.test" + base))).text();
+    assert.deepEqual(times(plain).slice(0, 1), ["0:00:01.00 -> 0:00:02.00"]);
+
+    // +2s shift, and a 2x timeline: this is how a constant offset or a
+    // framerate difference is taken out of a track.
+    const moved = await (await handleRequest(new Request("https://addon.test" + base + "?shift=2&rate=2"))).text();
+    assert.deepEqual(times(moved).slice(0, 1), ["0:00:04.00 -> 0:00:06.00"]);
+    assert.ok(moved.includes("Style: Default,Gandhi Sans,80,"), "still styled and labelled as usual");
+    assert.ok(moved.includes("\n[Fonts]\n"), "font still embedded");
+
+    // a backwards shift must never produce a negative timestamp
+    const back = await (await handleRequest(new Request("https://addon.test" + base + "?shift=-30"))).text();
+    assert.deepEqual(times(back).slice(0, 1), ["0:00:00.00 -> 0:00:00.00"]);
+
+    // junk is ignored rather than breaking the track
+    const junk = await (await handleRequest(new Request("https://addon.test" + base + "?shift=abc&rate=nope"))).text();
+    assert.deepEqual(times(junk).slice(0, 1), ["0:00:01.00 -> 0:00:02.00"]);
+  } finally {
+    mock.restore();
+  }
+});
+
 test("the /sub route refuses hosts other than the configured subtitle hosts", async () => {
   const mock = mockFetch([]);
   try {

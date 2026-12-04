@@ -110,6 +110,35 @@ Query strings survive (`.../ep1.ass?token=abc` works), and `.ssa` is handled the
 
 If a provider's track is already styled differently per release, this is what makes it look the same as the rest.
 
+## Playing with a different video source
+
+A subtitle file is timed to one video. Three things differ between releases, and
+only two of them can be corrected arithmetically:
+
+| What differs | Symptom | Fix |
+|---|---|---|
+| Release/encoder, same cut | every line is early or late by the same amount | `?shift=<seconds>` |
+| Framerate (25 vs 23.976) | starts fine, drifts further apart as the episode runs | `?rate=<factor>` |
+| Different cut (recap, missing preview, TV vs BD) | cues fit in one scene and not the next | none — use the subs that match the video |
+
+Both parameters go on the `/sub/` URL and are applied before the file is sent:
+
+```
+/sub/<encoded>.ass?shift=1.5          # everything 1.5s later
+/sub/<encoded>.ass?shift=-0.8         # everything 0.8s earlier
+/sub/<encoded>.ass?rate=1.0427        # stretch a 23.976 fps track onto a 25 fps print
+/sub/<encoded>.ass?rate=1.0427&shift=0.4
+```
+
+`rate` is the ratio of the video's timeline to the file's (25 / 23.976 = 1.0427
+for PAL-speedup anime, or 23.976 / 25 = 0.959 for the reverse). Any player that
+lets you type a subtitle URL can use this, and the streaming plugin can append it
+to the URL it builds. Nothing is guessed: without the parameters the file is
+returned exactly as timed.
+
+If the mismatch is a different cut, no offset can fix it — that is what the
+player's own delay control and, in the end, matched subs are for.
+
 ## Sources and labels
 
 Every track is labelled with where it came from:

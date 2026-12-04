@@ -382,16 +382,63 @@ function json(value, status = 200) {
   });
 }
 
-// /sub/<url-encoded subtitle url>.ass — fetch the upstream file, rewrite its
-// geometry, embed the dialogue font, and return it. Only the subtitle CDN may
-// be fetched, so the Worker cannot be used as an open proxy.
-async function subtitleResponse(pathname) {
+// Retiming for a video the file was not authored against. `shift` moves every
+// cue by that many seconds; `rate` scales the timeline (1.0427 retimes a 23.976
+// fps release onto a 25 fps print). Those two are the only mismatches a file can
+// absorb — a different cut (extra recap, no next-episode preview) cannot.
+function formatAssTime(seconds) {
+  const cs = Math.max(0, Math.round(seconds * 100));
+  return (
+    Math.floor(cs / 360000) +
+    ":" +
+    String(Math.floor((cs % 360000) / 6000)).padStart(2, "0") +
+    ":" +
+    String(Math.floor((cs % 6000) / 100)).padStart(2, "0") +
+    "." +
+    String(cs % 100).padStart(2, "0")
+  );
+}
+
+function assTimeToSeconds(text) {
+  const match = /^(\d+):(\d{1,2}):(\d{1,2})[.,](\d{1,3})$/.exec(String(text).trim());
+  if (!match) return null;
+  return Number(match[1]) * 3600 + Number(match[2]) * 60 + Number(match[3]) + Number("0." + match[4]);
+}
+
+// Start and End are always the second and third field of a Dialogue line.
+function retimeAss(text, shift, rate) {
+  if (!shift && rate === 1) return text;
+  return String(text)
+    .split("\n")
+    .map((line) => {
+      if (!line.startsWith("Dialogue:")) return line;
+      const fields = line.split(",");
+      if (fields.length < 3) return line;
+      const start = assTimeToSeconds(fields[1]);
+      const end = assTimeToSeconds(fields[2]);
+      if (start === null || end === null) return line;
+      fields[1] = formatAssTime(start * rate + shift);
+      fields[2] = formatAssTime(end * rate + shift);
+      return fields.join(",");
+    })
+    .join("\n");
+}
+
+// /sub/<url-encoded subtitle url>.ass[?shift=<seconds>&rate=<factor>] — fetch the
+// upstream file, rewrite its geometry, embed the dialogue font, retime if asked,
+// and return it. Only the subtitle CDN may be fetched, so the Worker cannot be
+// used as an open proxy.
+async function subtitleResponse(url) {
   try {
+    const pathname = url.pathname;
     const upstream = decodeURIComponent(pathname.slice("/sub/".length).replace(/\.(ass|ssa)$/i, ""));
     const target = new URL(upstream);
     if (!allowedSubHost(target.hostname)) return new Response("", { status: 400 });
+    const shift = Number(url.searchParams.get("shift")) || 0;
+    const asked = Number(url.searchParams.get("rate"));
+    const rate = asked > 0 && asked !== Infinity ? asked : 1;
     const text = await request(upstream, {}, SUB_TIMEOUT_MS);
-    return new Response(embedAssFont(normalizeAss(text)), {
+    return new Response(embedAssFont(normalizeAss(retimeAss(text, shift, rate))), {
       headers: {
         "Content-Type": "text/plain; charset=utf-8",
         "Access-Control-Allow-Origin": "*",
@@ -480,7 +527,7 @@ export async function handleRequest(request) {
     if (url.pathname === "/" || url.pathname === "/health") {
       return json({ ok: true, addon: MANIFEST.name });
     }
-    if (url.pathname.startsWith("/sub/")) return subtitleResponse(url.pathname);
+    if (url.pathname.startsWith("/sub/")) return subtitleResponse(url);
 
     // /subtitles/<type>/<id>.json and /subtitles/<type>/<id>/<extra>.json
     const match = /^\/subtitles\/([^/]+)\/(.+)\.json$/.exec(url.pathname);
