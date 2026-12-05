@@ -6664,8 +6664,9 @@ var CryptoJS = (function () { var module = { exports: {} }; var exports = module
  * 100% Pure ES5 / QuickJS Compatible
  *
  * Movies come from the mobile API; series come from the H5 API. Anime (ids from
- * kitsu:/mal:/anilist:/anidb:) is restricted to the original Japanese audio and
- * may fall back below 1080p, because MovieBox often tops out at 720p for it.
+ * kitsu:/mal:/anilist:/anidb:/or the app's "anime" type) is restricted to the
+ * original Japanese audio. 1080p/4K are preferred; a release that only has
+ * SD/HD falls back to its best quality instead of returning nothing.
  */
 
 (function () {
@@ -7316,16 +7317,22 @@ var CryptoJS = (function () { var module = { exports: {} }; var exports = module
     return next();
   }
 
-  // 1080p and 4K only, except anime: MovieBox often tops out at 720p and
-  // playing the best available beats nothing.
-  function finalizeMovieStreams(streams, isAnime) {
+  // 1080p/4K when the source has them, otherwise its best quality. Returning
+  // only 1080p+ made 720p-only titles look like "no sources".
+  function preferredQuality(streams) {
+    var hasHd = streams.some(function (s) { return s.quality === "4K" || s.quality === "1080p"; });
+    if (hasHd) {
+      return streams.filter(function (s) { return s.quality === "4K" || s.quality === "1080p"; });
+    }
     var best = 0;
     streams.forEach(function (s) {
       best = Math.max(best, qualityHeight(s.quality));
     });
-    streams = isAnime
-      ? streams.filter(function (s) { return qualityHeight(s.quality) === best; })
-      : streams.filter(function (s) { return s.quality === "4K" || s.quality === "1080p"; });
+    return streams.filter(function (s) { return qualityHeight(s.quality) === best; });
+  }
+
+  function finalizeMovieStreams(streams) {
+    streams = preferredQuality(streams);
     var seen = {};
     streams = streams.filter(function (s) {
       if (seen[s.url]) return false;
@@ -7534,19 +7541,18 @@ var CryptoJS = (function () { var module = { exports: {} }; var exports = module
         });
       })
       .then(function (found) {
-        if (isAnime) {
-          // Anime on MovieBox often tops out at 720p; playing the best available
-          // beats returning nothing.
-          var best = 0;
-          for (var i = 0; i < found.length; i++) best = Math.max(best, found[i].height);
-          found = found.filter(function (entry) {
-            return entry.height === best;
-          });
-        } else {
-          found = found.filter(function (entry) {
-            return entry.height >= 1080;
-          });
+        // Prefer 1080p/4K; when the release has neither, the best height it
+        // does have beats an empty list.
+        var best = 0;
+        var hasHd = false;
+        for (var i = 0; i < found.length; i++) {
+          best = Math.max(best, found[i].height);
+          if (found[i].height >= 1080) hasHd = true;
         }
+        var keep = hasHd ? 1080 : best;
+        found = found.filter(function (entry) {
+          return entry.height >= keep;
+        });
         found.sort(function (a, b) {
           return b.height - a.height;
         });
@@ -7741,14 +7747,14 @@ var CryptoJS = (function () { var module = { exports: {} }; var exports = module
       var hasGoodMobile = isAnime
         ? bestMobile >= 1080
         : mobileStreams.some(function (s) { return s.quality === "4K" || s.quality === "1080p"; });
-      if (hasGoodMobile || !probedCandidates.length) return finalizeMovieStreams(mobileStreams, isAnime);
+      if (hasGoodMobile || !probedCandidates.length) return finalizeMovieStreams(mobileStreams);
 
       // The web player has the real film files for titles the mobile API only
       // shells out (or lists below the wanted quality).
       return h5Token().then(function (token) {
         return h5MovieStreams(probedCandidates, parsedTitleInfo.title, isAnime, token);
       }).then(function (webStreams) {
-        return finalizeMovieStreams(mobileStreams.concat(webStreams), isAnime);
+        return finalizeMovieStreams(mobileStreams.concat(webStreams));
       });
     }).catch(function (err) {
       console.error("[MovieBox Provider] Extraction failed:", err.message);

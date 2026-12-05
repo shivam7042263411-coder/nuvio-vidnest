@@ -21,6 +21,31 @@ test("returns nothing when the MovieBox API yields no title", async () => {
   }
 });
 
+// A release that tops out at 720p must still surface; dropping it made the
+// provider look like it had no sources at all.
+test("a non-anime series that only has 720p still returns it", async () => {
+  const original = globalThis.fetch;
+  globalThis.fetch = seriesFetch({
+    tmdbId: 1396,
+    name: "Breaking Bad",
+    year: "2008",
+    subjects: [{ subjectId: "333", title: "Breaking Bad S2", subjectType: 2, hasResource: true }],
+    heights: [720, 480],
+    seen: []
+  });
+
+  try {
+    const { getStreams } = require("../providers/moviebox.js");
+    const streams = await getStreams(1396, "tv", 2, 1);
+    assert.deepEqual(
+      streams.map((s) => s.quality),
+      ["720p"]
+    );
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
 // Nuvio's anime catalogues pass "kitsu:47083:1" style ids, not TMDB ids.
 test("resolves an anime id to TMDB before scraping MovieBox", async () => {
   const original = globalThis.fetch;

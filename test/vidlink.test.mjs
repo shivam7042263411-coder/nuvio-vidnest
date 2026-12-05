@@ -117,7 +117,7 @@ test("sends no referer when VidLink supplies none", async () => {
   }
 });
 
-test("returns nothing when there is no 1080p or 4K", async () => {
+test("falls back to the best quality when there is no 1080p or 4K", async () => {
   const mock = mockFetch([
     enc,
     {
@@ -128,7 +128,9 @@ test("returns nothing when there is no 1080p or 4K", async () => {
   ]);
 
   try {
-    assert.deepEqual(await getStreams(550, "movie"), []);
+    const streams = await getStreams(550, "movie");
+    assert.deepEqual(streams.map((s) => s.quality), ["720p"]);
+    assert.equal(streams[0].url, "https://cdn/720.mp4");
   } finally {
     mock.restore();
   }
@@ -271,6 +273,26 @@ test("anime falls back to the best quality below 1080p", async () => {
 
   try {
     const streams = await getStreams("kitsu:11:1", "tv", 1, 1);
+    assert.equal(streams.length, 1);
+    assert.equal(streams[0].quality, "720p");
+    assert.equal(streams[0].url, "https://cdn/720.mp4");
+  } finally {
+    mock.restore();
+  }
+});
+
+test("an anime tagged anime with a TMDB id also falls back below 1080p", async () => {
+  const mock = mockFetch([
+    { match: "api.themoviedb.org/3/tv/46260", response: () => json({ seasons: [{ season_number: 1, episode_count: 220 }] }) },
+    enc,
+    {
+      match: "/tv/HASH123/1/1",
+      response: () => json(payload({ 360: quality("https://cdn/360.mp4"), 720: quality("https://cdn/720.mp4") }))
+    }
+  ]);
+
+  try {
+    const streams = await getStreams(46260, "anime", 1, 1);
     assert.equal(streams.length, 1);
     assert.equal(streams[0].quality, "720p");
     assert.equal(streams[0].url, "https://cdn/720.mp4");

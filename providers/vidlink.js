@@ -7,9 +7,9 @@
  * catalogues (kitsu:/mal:/anilist:/anidb:/tvdb:/imdb) are resolved to TMDB
  * first, so anime catalogues work too.
  *
- * Source policy: MP4 only, no HLS, and 1080p or 4K only. A title whose best
- * quality is below 1080p returns nothing, except anime, where VidLink often
- * only carries 480p/720p and the best available quality is used instead.
+ * Source policy: MP4 only, no HLS. 1080p/4K are preferred; a title whose best
+ * quality is below 1080p uses its best available quality instead of returning
+ * nothing (VidLink carries 720p-only files for a lot of older catalogue).
  * Anime files carry their original Japanese audio; no dubbed track is offered.
  *
  * Headers matter: VidLink's media CDN (bcdn.hakunaymatata.com) answers 428
@@ -289,10 +289,10 @@ function playbackHeaders(source) {
   return headers;
 }
 
-// One entry per declared quality, keeping only 1080p and 4K. For anime
-// (allowBelowPreferred) fall back to the best available quality instead of
-// returning nothing, because VidLink often only carries 480p/720p for it.
-function selectStreams(stream, subtitles, allowBelowPreferred) {
+// One entry per declared quality, keeping 1080p and 4K when the source has
+// them. When it only has SD/HD, the best available quality is used instead:
+// returning nothing made a whole title look like "no sources".
+function selectStreams(stream, subtitles) {
   var qualities = stream && stream.qualities ? stream.qualities : null;
   if (!qualities) return [];
 
@@ -311,12 +311,11 @@ function selectStreams(stream, subtitles, allowBelowPreferred) {
   });
   if (!entries.length) return [];
 
-  // 1080p and 4K only; a title whose best is below 1080p returns nothing,
-  // unless it is anime, where playing the best available beats nothing.
+  // 1080p and 4K when available; otherwise the best quality there is.
   var chosen = entries.filter(function (entry) {
     return entry.height >= PREFERRED_QUALITY;
   });
-  if (!chosen.length && allowBelowPreferred) {
+  if (!chosen.length) {
     chosen = [entries.reduce(function (best, entry) {
       return entry.height > best.height ? entry : best;
     })];
@@ -352,6 +351,9 @@ async function getStreams(tmdbId, mediaType, season, episode) {
       return [];
     }
     var id = resolved.id;
+    // A TMDB id loses the catalogue's "anime" tag; the app's media type keeps
+    // it, so a TV library (all TMDB ids) still gets the anime rules.
+    var isAnime = resolved.anime || mediaType === "anime";
 
     // Nuvio tags anime with the "anime" media type. It is a series when an
     // episode is known (from the app or the video id), and a film otherwise.
@@ -364,7 +366,7 @@ async function getStreams(tmdbId, mediaType, season, episode) {
     // Anime ids carry the episode number; season splits shown by the app are
     // cosmetic. Try TMDB's real positions so the right episode is fetched.
     var positions = [{ season: season, episode: episode }];
-    if (resolved.anime && kind === "tv") {
+    if (isAnime && kind === "tv") {
       positions = await animePositions(id, season, episode, episodeFromVideoId(tmdbId), resolved.season);
     }
 
@@ -387,7 +389,7 @@ async function getStreams(tmdbId, mediaType, season, episode) {
       var stream = payload && payload.stream;
       if (!stream) continue;
 
-      var streams = selectStreams(stream, subtitlesOf(stream), resolved.anime);
+      var streams = selectStreams(stream, subtitlesOf(stream));
       if (streams.length) {
         log(kind + " " + id + " S" + position.season + "E" + position.episode + " -> " + streams.length + " source(s)");
         return streams;
