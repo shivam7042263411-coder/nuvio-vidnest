@@ -7519,9 +7519,13 @@ var CryptoJS = (function () { var module = { exports: {} }; var exports = module
         var seasons = tmdbSeasons(meta);
         var rawEpisode = episodeFromVideoId(rawId);
         return armSeason(rawId).then(function (entrySeason) {
+          // Nuvio TV sends absolute anime episodes with season=null after
+          // resolving tracker ids to TMDB. Preserve that number as absolute.
           var absolute = rawEpisode > 0
             ? seasonOffset(seasons, entrySeason) + rawEpisode
-            : seasonOffset(seasons, season) + episode;
+            : season == null
+              ? episode
+              : seasonOffset(seasons, season) + episode;
           // MovieBox usually mirrors TMDB's seasons, but long anime sit in a
           // single season with absolute numbers, so try TMDB's position, then
           // season one, then whatever the app passed.
@@ -7592,7 +7596,7 @@ var CryptoJS = (function () { var module = { exports: {} }; var exports = module
     var hasEpisodeNumber = /^\d+$/.test(String(episode == null ? "" : episode).trim());
     // Nuvio tags anime with the "anime" media type. It is a series when the app
     // (or the video id) carries an episode number, and a film otherwise.
-    var hasEpisode = (hasSeason && hasEpisodeNumber) || episodeFromVideoId(idText) > 0;
+    var hasEpisode = hasEpisodeNumber || episodeFromVideoId(idText) > 0;
     var isTv = mediaType === "tv" || mediaType === "series" || (mediaType === "anime" && hasEpisode);
     var parsedTitleInfo = null;
     var probedCandidates = [];
@@ -7600,7 +7604,7 @@ var CryptoJS = (function () { var module = { exports: {} }; var exports = module
     if (isTv) {
       // Anime episode numbering lives in the video id, so a missing or odd
       // season/episode must not discard an anime request.
-      if (!isAnime && (!hasSeason || !hasEpisodeNumber)) return Promise.resolve([]);
+      if (!isAnime && !hasEpisodeNumber) return Promise.resolve([]);
       return getSeriesStreams(tmdbId, Number(season), Number(episode), isAnime);
     }
 

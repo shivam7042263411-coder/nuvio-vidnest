@@ -295,10 +295,12 @@ function englishSubtitles(tracks) {
 
 async function getStreams(rawId, mediaType, season, episode) {
   try {
-    // A TMDB id is only mapped when this is a series request (anime or an
-    // episode pair), so plain movies never spend a mapping request.
+    // A TMDB id is only mapped for series/anime requests, so plain movies
+    // never spend a mapping request. Nuvio passes anime with season=null and
+    // an absolute episode, while ordinary TV requests have a season.
     var allowTmdb = mediaType === "anime" ||
-      (isPositiveInt(season) && Number(season) > 0 && isPositiveInt(episode) && Number(episode) > 0);
+      (isPositiveInt(episode) && Number(episode) > 0 &&
+        ((isPositiveInt(season) && Number(season) > 0) || season == null));
     var malId = await resolveMalId(rawId, allowTmdb);
     if (!malId) {
       log("not an anime id: " + rawId);

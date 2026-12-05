@@ -41,20 +41,63 @@ var API_HEADERS = {
 // own per quality, so only the UA is unconditional here.
 var STREAM_HEADERS = { "User-Agent": MEDIA_UA };
 
+// VidLink names its caption tracks in the track's own language ("Español",
+// "Русский", "中文"), so Latin-only names left most tracks as "und" and the
+// app could not auto-select them. Codes match what Nuvio matches against.
 var SUBTITLE_LANGUAGES = {
   english: "en",
   hindi: "hi",
+  "हिन्दी": "hi",
+  "हिंदी": "hi",
   spanish: "es",
+  "español": "es",
   french: "fr",
+  "français": "fr",
   german: "de",
+  deutsch: "de",
+  italian: "it",
+  italiano: "it",
   arabic: "ar",
+  "العربية": "ar",
+  "اَلْعَرَبِيَّةُ": "ar",
   portuguese: "pt",
+  "português": "pt",
   russian: "ru",
+  "русский": "ru",
   japanese: "ja",
+  "日本語": "ja",
   korean: "ko",
+  "한국어": "ko",
   chinese: "zh",
+  "中文": "zh",
   tamil: "ta",
-  telugu: "te"
+  telugu: "te",
+  bengali: "bn",
+  "বাংলা": "bn",
+  indonesian: "id",
+  "bahasa indonesia": "id",
+  malay: "ms",
+  melayu: "ms",
+  "bahasa melayu": "ms",
+  filipino: "tl",
+  turkish: "tr",
+  "türkçe": "tr",
+  urdu: "ur",
+  "اردو": "ur",
+  "اُردُو": "ur",
+  persian: "fa",
+  farsi: "fa",
+  "فارسی": "fa",
+  swahili: "sw",
+  kiswahili: "sw",
+  hausa: "ha",
+  "هَرْشٜن هَوْس": "ha",
+  punjabi: "pa",
+  "ਪੰਜਾਬੀ": "pa",
+  thai: "th",
+  "ภาษาไทย": "th",
+  vietnamese: "vi",
+  "tiếng việt": "vi"
 };
 
 function log() {
@@ -126,7 +169,9 @@ async function tmdbJson(path) {
 
 async function tmdbFind(externalSource, value) {
   var body = await tmdbJson("/3/find/" + encodeURIComponent(value) + "?external_source=" + externalSource);
-  var results = (body && body.tv_results) || (body && body.movie_results) || [];
+  // TMDB always returns both arrays, and an empty one is truthy: picking
+  // "tv_results or movie_results" discarded every IMDb/TVDB movie id.
+  var results = ((body && body.tv_results) || []).concat((body && body.movie_results) || []);
   return results.length && isPositiveInt(results[0].id) ? String(results[0].id) : "";
 }
 
@@ -191,6 +236,9 @@ async function resolveId(rawId) {
 // this returns every position worth trying, best first: the absolute episode,
 // the position the app passed, then a flat season one.
 async function animePositions(tmdbId, season, episode, rawEpisode, entrySeason) {
+  // Without a catalogue episode number there is nothing to translate: the app
+  // already passed a TMDB position, so skip the extra TMDB request.
+  if (!(rawEpisode > 0)) return [{ season: season, episode: episode }];
   var show = await tmdbJson("/3/tv/" + encodeURIComponent(tmdbId));
   var seasons = ((show && show.seasons) || [])
     .filter(function (s) { return s && s.season_number >= 1 && s.episode_count > 0; })
@@ -250,8 +298,11 @@ function formatSize(bytes) {
 
 function languageCode(name) {
   var key = String(name || "").trim().toLowerCase();
+  // "Português (Brasil)" and "English (SDH)" name the language first.
+  var base = key.replace(/\s*[\(\[].*$/, "").trim();
   if (SUBTITLE_LANGUAGES[key]) return SUBTITLE_LANGUAGES[key];
-  if (/^[a-z]{2}$/.test(key)) return key;
+  if (SUBTITLE_LANGUAGES[base]) return SUBTITLE_LANGUAGES[base];
+  if (/^[a-z]{2}$/.test(base)) return base;
   return "und";
 }
 
@@ -357,17 +408,26 @@ async function getStreams(tmdbId, mediaType, season, episode) {
 
     // Nuvio tags anime with the "anime" media type. It is a series when an
     // episode is known (from the app or the video id), and a film otherwise.
-    var hasEpisode = isPositiveInt(season) && isPositiveInt(episode);
-    var isSeries = mediaType === "tv" || mediaType === "series" ||
-      (mediaType === "anime" && (hasEpisode || episodeFromVideoId(tmdbId) > 0));
-    if (isSeries && !hasEpisode && episodeFromVideoId(tmdbId) <= 0) return [];
+    var hasEpisode = isPositiveInt(episode);
+    var rawEpisode = episodeFromVideoId(tmdbId);
+    // Nuvio's TV app passes season=null plus the absolute episode number for
+    // every anime tracker id (kitsu/mal/anilist/anidb), even when it resolved
+    // a TMDB id first. A series request with no season is that convention.
+    var absoluteStyle = hasEpisode && !isPositiveInt(season);
+    var isSeries = mediaType === "tv" || mediaType === "series" || rawEpisode > 0 ||
+      (mediaType === "anime" && hasEpisode);
+    if (isSeries && !hasEpisode && rawEpisode <= 0) return [];
     var kind = isSeries ? "tv" : "movie";
 
     // Anime ids carry the episode number; season splits shown by the app are
     // cosmetic. Try TMDB's real positions so the right episode is fetched.
     var positions = [{ season: season, episode: episode }];
-    if (isAnime && kind === "tv") {
-      positions = await animePositions(id, season, episode, episodeFromVideoId(tmdbId), resolved.season);
+    if (kind === "tv") {
+      if (rawEpisode > 0) {
+        positions = await animePositions(id, season, episode, rawEpisode, resolved.season);
+      } else if (absoluteStyle) {
+        positions = await animePositions(id, 1, episode, Number(episode), resolved.season);
+      }
     }
 
     var encoded = await requestJson(

@@ -96,6 +96,24 @@ test("trusts the episode number in the video id over a fake season", async () =>
   }
 });
 
+test("maps a TMDB anime ID when Nuvio passes season=null and an absolute episode", async () => {
+  const mock = mockFetch([
+    { match: "api.ani.zip/mappings?themoviedb_id=46260", response: () => json({ mappings: { mal_id: 20 } }) },
+    { match: "/stream/mal/20/100/sub", response: () => page(104333) },
+    { match: "/stream/getSources", response: () => sources("https://cdn.example/anime/absolute/master.m3u8") },
+    { match: "master.m3u8", response: () => new Response(master, { status: 200 }) }
+  ]);
+
+  try {
+    const streams = await getStreams(46260, "tv", null, 100);
+    assert.equal(streams.length, 1);
+    assert.equal(streams[0].url, "https://cdn.example/anime/absolute/master.m3u8");
+    assert.ok(mock.calls.some((call) => call.url.includes("/stream/mal/20/100/sub")));
+  } finally {
+    mock.restore();
+  }
+});
+
 test("uses a MyAnimeList id directly, without ARM", async () => {
   const mock = mockFetch([
     { match: "/stream/mal/21/12/sub", response: () => page(4000) },

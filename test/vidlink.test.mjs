@@ -230,6 +230,26 @@ test("resolves an imdb id through TMDB find", async () => {
   }
 });
 
+// TMDB's find response always contains both arrays. An IMDb/TVDB *movie* id
+// leaves tv_results empty, and treating that empty array as the result made
+// the provider give up on every movie that arrived as an external id.
+test("resolves an imdb movie id from TMDB's movie results", async () => {
+  const mock = mockFetch([
+    { match: "external_source=imdb_id", response: () => json({ tv_results: [], movie_results: [{ id: 550 }] }) },
+    enc,
+    { match: "/movie/HASH123", response: () => json(payload({ 1080: quality("https://cdn/1080.mp4") })) }
+  ]);
+
+  try {
+    const streams = await getStreams("tt0137523", "movie");
+    assert.equal(streams.length, 1);
+    assert.equal(streams[0].url, "https://cdn/1080.mp4");
+    assert.ok(!mock.calls.some((call) => call.url.includes("api.ani.zip")));
+  } finally {
+    mock.restore();
+  }
+});
+
 // Anime catalogues number long shows absolutely in season 1 (Naruto 1..220);
 // VidLink uses TMDB seasons, so episode 100 must become S2E48.
 test("maps an absolute anime episode onto TMDB seasons", async () => {
@@ -296,6 +316,43 @@ test("an anime tagged anime with a TMDB id also falls back below 1080p", async (
     assert.equal(streams.length, 1);
     assert.equal(streams[0].quality, "720p");
     assert.equal(streams[0].url, "https://cdn/720.mp4");
+  } finally {
+    mock.restore();
+  }
+});
+
+// The app already passes a TMDB season/episode for a TMDB id, so there is no
+// layout to translate; requesting TMDB's season list only adds a failure point.
+test("uses an absolute anime episode when Nuvio passes season=null", async () => {
+  const mock = mockFetch([
+    { match: "arm.haglund.dev", response: () => json({ themoviedb: 46260 }) },
+    {
+      match: "api.themoviedb.org/3/tv/46260",
+      response: () => json({ seasons: [{ season_number: 1, episode_count: 52 }, { season_number: 2, episode_count: 52 }] })
+    },
+    enc,
+    { match: "/tv/HASH123/2/48", response: () => json(payload({ 1080: quality("https://cdn/ep.mp4") })) }
+  ]);
+
+  try {
+    const streams = await getStreams("kitsu:11:100", "tv", null, 100);
+    assert.equal(streams.length, 1);
+    assert.ok(mock.calls.some((call) => call.url.includes("/tv/HASH123/2/48")));
+  } finally {
+    mock.restore();
+  }
+});
+
+test("does not fetch TMDB seasons when the app passed the position", async () => {
+  const mock = mockFetch([
+    enc,
+    { match: "/tv/HASH123/1/1", response: () => json(payload({ 1080: quality("https://cdn/ep.mp4") })) }
+  ]);
+
+  try {
+    const streams = await getStreams(46260, "anime", 1, 1);
+    assert.equal(streams.length, 1);
+    assert.ok(!mock.calls.some((call) => call.url.includes("/3/tv/")));
   } finally {
     mock.restore();
   }
@@ -505,6 +562,35 @@ test("drops duplicate subtitles and unknown language names", async () => {
     mock.restore();
   }
 });
+// VidLink names tracks in their own language; those names must become codes
+// or the app cannot auto-select a preferred subtitle language.
+test("maps native caption names to language codes", async () => {
+  const mock = mockFetch([
+    enc,
+    {
+      match: "/movie/HASH123",
+      response: () =>
+        json(
+          payload({ 1080: quality("https://cdn/1080.mp4") }, [
+            { url: "https://cdn/a.srt", language: "Español" },
+            { url: "https://cdn/b.srt", language: "हिन्दी" },
+            { url: "https://cdn/c.srt", language: "中文" },
+            { url: "https://cdn/d.srt", language: "Português (Brasil)" },
+            { url: "https://cdn/e.srt", language: "Русский" },
+            { url: "https://cdn/f.srt", language: "Filipino" }
+          ])
+        )
+    }
+  ]);
+
+  try {
+    const [stream] = await getStreams(550, "movie");
+    assert.deepEqual(stream.subtitles.map((s) => s.language), ["es", "hi", "zh", "pt", "ru", "tl"]);
+  } finally {
+    mock.restore();
+  }
+});
+
 test("falls back to ani.zip when ARM is down", async () => {
   const mock = mockFetch([
     { match: "arm.haglund.dev", response: () => new Response("down", { status: 503 }) },

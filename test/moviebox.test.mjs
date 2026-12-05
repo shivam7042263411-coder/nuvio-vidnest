@@ -76,7 +76,7 @@ test("resolves an anime id to TMDB before scraping MovieBox", async () => {
 
 // Series live behind MovieBox's H5 API; the mobile API returns no episode
 // files. Mock the whole chain: ARM -> TMDB -> search -> H5 play.
-function seriesFetch({ tmdbId, name, year, subjects, heights, seen, only }) {
+function seriesFetch({ tmdbId, name, year, subjects, heights, seen, only, seasons }) {
   const json = (body, headers = {}) =>
     new Response(JSON.stringify(body), {
       status: 200,
@@ -87,9 +87,9 @@ function seriesFetch({ tmdbId, name, year, subjects, heights, seen, only }) {
     const target = String(url);
     seen.push(target);
     if (target.includes("arm.haglund.dev")) return json({ themoviedb: Number(tmdbId) });
-    if (target.includes("/3/tv/" + tmdbId)) return json({ name, first_air_date: year + "-01-01" });
+    if (target.includes("/3/tv/" + tmdbId) || target.includes("/3/movie/" + tmdbId)) return json({ name, title: name, first_air_date: year + "-01-01", release_date: year + "-01-01", seasons });
     if (target.includes("visitor-login")) return json({ code: 0, data: { token: "mobile-token" } });
-    if (target.includes("search/v2")) return json({ code: 0, data: { results: [{ subjects }] } });
+    if (target.includes("search/v2")) return json({ code: 0, data: { results: [{ subjects: Array.isArray(subjects) ? subjects : [subjects] }, { subjects: Array.isArray(subjects) ? subjects : [subjects] }] } });
     if (target.includes("get-latest-app-pkgs")) {
       return json({}, { "x-user": JSON.stringify({ token: "h5-token" }) });
     }
@@ -116,6 +116,51 @@ function seriesFetch({ tmdbId, name, year, subjects, heights, seen, only }) {
     return json({});
   };
 }
+
+test("treats an anime TMDB id with season=null as an episode request", async () => {
+  const original = globalThis.fetch;
+  const seen = [];
+  globalThis.fetch = seriesFetch({
+    tmdbId: 46260,
+    name: "Naruto",
+    year: "2002",
+    subjects: [{ subjectId: "111", title: "Naruto", subjectType: 2, hasResource: true, genre: "Anime" }],
+    heights: [1080],
+    seasons: [{ season_number: 1, episode_count: 52 }, { season_number: 2, episode_count: 52 }],
+    seen
+  });
+
+  try {
+    const { getStreams } = require("../providers/moviebox.js");
+    const streams = await getStreams(46260, "anime", null, 100);
+    assert.equal(streams.length, 1, seen.join("\n"));
+    assert.equal(streams[0].language, "Japanese");
+    assert.ok(seen.some((u) => u.includes("subject/play") && u.includes("se=2") && u.includes("ep=48")));
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+test("treats a non-anime TV id with season=null and episode as a series request", async () => {
+  const original = globalThis.fetch;
+  const seen = [];
+  globalThis.fetch = seriesFetch({
+    tmdbId: 1396,
+    name: "Breaking Bad",
+    year: "2008",
+    subjects: [{ subjectId: "333", title: "Breaking Bad", subjectType: 2, hasResource: true }],
+    heights: [1080],
+    seen
+  });
+
+  try {
+    const { getStreams } = require("../providers/moviebox.js");
+    const streams = await getStreams(1396, "tv", null, 1);
+    assert.equal(streams.length, 1);
+  } finally {
+    globalThis.fetch = original;
+  }
+});
 
 test("plays an anime series episode through the H5 API with Japanese audio", async () => {
   const original = globalThis.fetch;
@@ -380,7 +425,7 @@ test("works in the Nuvio sandbox, which has no setTimeout", async () => {
     tmdbId: 46260,
     name: "Naruto",
     year: "2002",
-    subjects: [{ subjectId: "111", title: "Naruto", subjectType: 2, hasResource: true }],
+    subjects: [{ subjectId: "111", title: "Naruto", subjectType: 2, hasResource: true, genre: "Anime" }],
     heights: [1080],
     seen
   });
@@ -508,7 +553,7 @@ test("plays an anime episode when Nuvio tags the content anime", async () => {
     tmdbId: 46260,
     name: "Naruto",
     year: "2002",
-    subjects: [{ subjectId: "111", title: "Naruto", subjectType: 2, hasResource: true }],
+    subjects: [{ subjectId: "111", title: "Naruto", subjectType: 2, hasResource: true, genre: "Anime" }],
     heights: [1080],
     seen
   });
