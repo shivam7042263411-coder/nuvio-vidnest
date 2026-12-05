@@ -430,10 +430,17 @@ async function getStreams(tmdbId, mediaType, season, episode) {
       }
     }
 
-    var encoded = await requestJson(
-      ENC_API + "?text=" + encodeURIComponent(id),
-      { "User-Agent": WEB_UA, Accept: "application/json" }
-    );
+    // enc-dec.app is VidLink's single hard dependency; retry transient
+    // failures so one flaky response doesn't empty every scrape.
+    var encoded = null;
+    for (var e = 0; e < 3 && (!encoded || !encoded.result); e++) {
+      try {
+        encoded = await requestJson(
+          ENC_API + "?text=" + encodeURIComponent(id),
+          { "User-Agent": WEB_UA, Accept: "application/json" }
+        );
+      } catch (err) {}
+    }
     if (!encoded || !encoded.result) {
       log(kind + " " + id + " -> no encrypted id");
       return [];
