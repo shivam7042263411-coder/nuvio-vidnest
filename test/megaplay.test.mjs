@@ -1,7 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
-import { createCipheriv } from "node:crypto";
+import { createCipheriv, createDecipheriv } from "node:crypto";
+import { readFileSync } from "node:fs";
+import vm from "node:vm";
 
 const require = createRequire(import.meta.url);
 const { getStreams } = require("../providers/megaplay.js");
@@ -285,4 +287,61 @@ test("resolves a TVDB id and an IMDb id through ani.zip", async () => {
       mock.restore();
     }
   }
+});
+
+// Nuvio TV runs providers in QuickJS, which has no crypto.subtle, TextEncoder
+// or TextDecoder but does load crypto-js globally first. The AES-CBC fallback
+// must decrypt there: if it only used WebCrypto, every anime scrape worked in
+// Node and returned nothing on the TV.
+test("decrypts sources with crypto-js where WebCrypto is missing", async () => {
+  const toBuffer = (wordArray) => {
+    const out = Buffer.alloc(wordArray.sigBytes);
+    for (let i = 0; i < wordArray.sigBytes; i++) {
+      out[i] = (wordArray.words[i >>> 2] >>> (24 - (i % 4) * 8)) & 0xff;
+    }
+    return out;
+  };
+  const fromBuffer = (buffer) => {
+    const words = [];
+    for (let i = 0; i < buffer.length; i++) {
+      words[i >>> 2] = (words[i >>> 2] || 0) | (buffer[i] << (24 - (i % 4) * 8));
+    }
+    return { words, sigBytes: buffer.length };
+  };
+  const WordArray = { create: (words, sigBytes) => ({ words: words || [], sigBytes: sigBytes || 0 }) };
+  const CryptoJS = {
+    lib: { WordArray, CipherParams: { create: (params) => params } },
+    mode: { CBC: "CBC" },
+    pad: { Pkcs7: "Pkcs7" },
+    AES: {
+      decrypt(params, key, config) {
+        const decipher = createDecipheriv("aes-256-cbc", toBuffer(key), toBuffer(config.iv));
+        return fromBuffer(Buffer.concat([decipher.update(toBuffer(params.ciphertext)), decipher.final()]));
+      }
+    }
+  };
+
+  const context = vm.createContext({
+    CryptoJS,
+    module: { exports: {} },
+    atob: (value) => Buffer.from(String(value), "base64").toString("binary"),
+    fetch: async (url) => {
+      const target = String(url);
+      if (target.includes("arm.haglund.dev")) return json({ myanimelist: 21 });
+      if (target.includes("/stream/mal/21/1/sub")) return page(777);
+      if (target.includes("/stream/getSources")) return sources("https://cdn.example/anime/tv/master.m3u8");
+      if (target.includes("master.m3u8")) return new Response(master, { status: 200 });
+      throw new Error("unexpected request: " + target);
+    }
+  });
+  vm.runInContext(readFileSync(require.resolve("../providers/megaplay.js"), "utf8"), context);
+
+  // Prove the sandbox really lacks the APIs the fallback replaces.
+  assert.equal(vm.runInContext("typeof crypto", context), "undefined");
+  assert.equal(vm.runInContext("typeof TextEncoder", context), "undefined");
+
+  const streams = await context.module.exports.getStreams("kitsu:12:1", "tv", 1, 1);
+  assert.equal(streams.length, 1);
+  assert.equal(streams[0].url, "https://cdn.example/anime/tv/master.m3u8");
+  assert.equal(streams[0].quality, "1080p");
 });

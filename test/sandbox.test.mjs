@@ -20,5 +20,9 @@ test("no provider depends on timers or AbortController the TV sandbox lacks", ()
     assert.ok(!/\bsetTimeout\s*\(/.test(code), `${id} must not call setTimeout`);
     assert.ok(!/\bsetInterval\s*\(/.test(code), `${id} must not call setInterval`);
     assert.ok(!/\bAbortController\b/.test(code), `${id} must not use AbortController`);
+    // QuickJS has no TextEncoder/TextDecoder either; reaching for one throws
+    // and the scrape returns nothing on TV while working in Node.
+    assert.ok(!/\bTextEncoder\b/.test(code), `${id} must not use TextEncoder`);
+    assert.ok(!/\bTextDecoder\b/.test(code), `${id} must not use TextDecoder`);
   }
 });

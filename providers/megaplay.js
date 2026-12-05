@@ -5,8 +5,9 @@
  * MyAnimeList id and the show's absolute episode number, so a long anime that
  * a catalogue splits into fake seasons still lands on the right file. The
  * player shell /stream/mal/{malId}/{ep}/{sub} carries the internal file id;
- * /stream/getSources answers with an AES-CBC encrypted payload that Nuvio's
- * sandbox decrypts in-process through crypto.subtle.
+ * /stream/getSources answers with an AES-CBC encrypted payload decrypted
+ * in-process: WebCrypto on phones, the sandbox's global crypto-js on Android
+ * TV, whose QuickJS has no crypto.subtle, TextEncoder or TextDecoder.
  *
  * The media CDN answers 403 without a megaplay.buzz referer — the playlist and
  * every segment — so each stream ships that referer for the player to forward.
@@ -133,10 +134,50 @@ async function resolveMalId(rawId, allowTmdb) {
   return await mapAnime(source, value);
 }
 
-function padBytes(text, length) {
+// The source key and iv are ASCII and zero-padded, so no TextEncoder is
+// needed (Android TV's QuickJS does not have one).
+function paddedBytes(text, length) {
+  var value = String(text);
   var out = new Uint8Array(length);
-  var bytes = new TextEncoder().encode(String(text));
-  out.set(bytes.subarray(0, Math.min(length, bytes.length)));
+  for (var i = 0; i < length && i < value.length; i++) out[i] = value.charCodeAt(i) & 0xff;
+  return out;
+}
+
+function bytesToWordArray(bytes) {
+  var words = [];
+  for (var i = 0; i < bytes.length; i++) {
+    words[i >>> 2] = (words[i >>> 2] || 0) | ((bytes[i] & 0xff) << (24 - (i % 4) * 8));
+  }
+  return CryptoJS.lib.WordArray.create(words, bytes.length);
+}
+
+function wordArrayBytes(wordArray) {
+  var bytes = new Uint8Array(wordArray.sigBytes);
+  for (var i = 0; i < wordArray.sigBytes; i++) {
+    bytes[i] = (wordArray.words[i >>> 2] >>> (24 - (i % 4) * 8)) & 0xff;
+  }
+  return bytes;
+}
+
+// JSON from MegaPlay is UTF-8; decode it without TextDecoder, which the TV
+// sandbox also lacks.
+function utf8Decode(bytes) {
+  var out = "";
+  var i = 0;
+  while (i < bytes.length) {
+    var c = bytes[i++];
+    if (c < 0x80) {
+      out += String.fromCharCode(c);
+    } else if (c < 0xe0) {
+      out += String.fromCharCode(((c & 0x1f) << 6) | (bytes[i++] & 0x3f));
+    } else if (c < 0xf0) {
+      out += String.fromCharCode(((c & 0x0f) << 12) | ((bytes[i++] & 0x3f) << 6) | (bytes[i++] & 0x3f));
+    } else {
+      var cp = ((c & 0x07) << 18) | ((bytes[i++] & 0x3f) << 12) | ((bytes[i++] & 0x3f) << 6) | (bytes[i++] & 0x3f);
+      cp -= 0x10000;
+      out += String.fromCharCode(0xd800 + (cp >> 10), 0xdc00 + (cp & 0x3ff));
+    }
+  }
   return out;
 }
 
@@ -151,9 +192,32 @@ function base64UrlToBytes(value) {
 }
 
 async function decryptSources(encrypted) {
-  var key = await crypto.subtle.importKey("raw", padBytes(SOURCE_ENC_KEY, 32), { name: "AES-CBC" }, false, ["decrypt"]);
-  var plain = await crypto.subtle.decrypt({ name: "AES-CBC", iv: padBytes(SOURCE_ENC_IV, 16) }, key, base64UrlToBytes(encrypted));
-  return JSON.parse(new TextDecoder().decode(plain));
+  var cipher = base64UrlToBytes(encrypted);
+  var keyBytes = paddedBytes(SOURCE_ENC_KEY, 32);
+  var ivBytes = paddedBytes(SOURCE_ENC_IV, 16);
+
+  if (typeof crypto !== "undefined" && crypto && crypto.subtle) {
+    var key = await crypto.subtle.importKey("raw", keyBytes, { name: "AES-CBC" }, false, ["decrypt"]);
+    var plain = await crypto.subtle.decrypt({ name: "AES-CBC", iv: ivBytes }, key, cipher);
+    return JSON.parse(utf8Decode(new Uint8Array(plain)));
+  }
+
+  // Nuvio loads crypto-js as a global before every plugin; use it when the
+  // host has no WebCrypto (Android TV).
+  if (typeof CryptoJS !== "undefined" && CryptoJS && CryptoJS.AES) {
+    var decrypted = CryptoJS.AES.decrypt(
+      CryptoJS.lib.CipherParams.create({ ciphertext: bytesToWordArray(cipher) }),
+      bytesToWordArray(keyBytes),
+      {
+        iv: bytesToWordArray(ivBytes),
+        mode: CryptoJS.mode.CBC,
+        padding: CryptoJS.pad.Pkcs7
+      }
+    );
+    return JSON.parse(utf8Decode(wordArrayBytes(decrypted)));
+  }
+
+  throw new Error("no AES-CBC implementation available");
 }
 
 // The master playlist is a single rendition. Returns its text, or "" when the
