@@ -11,7 +11,14 @@ const require = createRequire(import.meta.url);
 // exactly the platform this repo targets. Guard it statically for every
 // provider, since the per-provider runtime tests can miss a rare code path.
 test("no provider depends on timers or AbortController the TV sandbox lacks", () => {
-  const providers = ["vidlink", "moviebox", "megaplay"];
+  // Derive the list from the manifest so a new provider is covered
+  // automatically instead of silently skipping the guard.
+  const manifest = JSON.parse(readFileSync(new URL("../manifest.json", import.meta.url), "utf8"));
+  const providers = manifest.scrapers
+    .map((scraper) => String(scraper.filename || ""))
+    .filter((filename) => /^providers\/[a-z0-9-]+\.js$/.test(filename))
+    .map((filename) => filename.replace(/^providers\//, "").replace(/\.js$/, ""));
+  assert.ok(providers.length > 0);
   for (const id of providers) {
     const source = readFileSync(require.resolve(`../providers/${id}.js`), "utf8");
     const code = source
