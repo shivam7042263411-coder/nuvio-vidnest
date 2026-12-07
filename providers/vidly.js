@@ -326,6 +326,39 @@ function heightOf(master) {
   return best;
 }
 
+// Vidly keeps every audio track inside one HLS master, so the source list can
+// only name the English/Hindi tracks it actually carries. The app's
+// "Preferred audio language" setting then picks between them.
+function streamLanguage(master, isAnime) {
+  if (isAnime) return "Japanese";
+  var tags = [];
+  var re = /#EXT-X-MEDIA:TYPE=AUDIO[^\n]*/gi;
+  var match;
+  while ((match = re.exec(String(master || "")))) {
+    var code = (match[0].match(/LANGUAGE="([^"]+)"/i) || [])[1] || "";
+    var name = (match[0].match(/NAME="([^"]+)"/i) || [])[1] || "";
+    tags.push((code + " " + name).toLowerCase());
+  }
+  var hasEnglish = false;
+  var hasHindi = false;
+  tags.forEach(function (tag) {
+    if (/\b(en|eng|english)\b/.test(tag)) hasEnglish = true;
+    if (/\b(hi|hin|hindi)\b/.test(tag)) hasHindi = true;
+  });
+  if (hasEnglish && hasHindi) return "English / Hindi";
+  if (hasEnglish) return "English";
+  if (hasHindi) return "Hindi";
+  // No audio renditions are declared when the media host muxes audio into the
+  // variants, so the tracks exist but their languages are not visible here.
+  // The row still offers English and Hindi, and the player picks the matching
+  // track from its preferred-language setting.
+  if (!tags.length) return "English / Hindi";
+  return "Original";
+}
+
+// Only English and Hindi subtitles are offered.
+var SUBTITLE_LANGUAGES_KEPT = { en: true, hi: true };
+
 async function masterOf(url) {
   try {
     return await request(url, STREAM_HEADERS);
@@ -347,10 +380,12 @@ function subtitlesOf(stream) {
   var seen = {};
   tracks.forEach(function (track) {
     if (!track || !track.url || seen[track.url]) return;
+    var language = languageCode(track.lang || track.label);
+    if (!SUBTITLE_LANGUAGES_KEPT[language]) return;
     seen[track.url] = true;
     out.push({
       url: String(track.url),
-      language: languageCode(track.lang || track.label),
+      language: language,
       name: track.label || track.lang || "Subtitle",
       headers: STREAM_HEADERS
     });
@@ -374,7 +409,7 @@ async function streamsOf(payload, isAnime) {
       title: "Vidly • " + label + " • HLS",
       url: String(entry.url),
       quality: label,
-      language: isAnime ? "Japanese" : "Original",
+      language: streamLanguage(master, isAnime),
       type: "hls",
       provider: "Vidly",
       headers: STREAM_HEADERS,

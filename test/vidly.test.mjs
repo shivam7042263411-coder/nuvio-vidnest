@@ -46,6 +46,31 @@ const master = (height) =>
     { status: 200 }
   );
 
+const masterWithAudio = (height, languages) => {
+  const media = languages
+    .map(
+      (language, index) =>
+        '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="' +
+        language +
+        '",LANGUAGE="' +
+        language +
+        '",DEFAULT=' +
+        (index === 0 ? "YES" : "NO") +
+        ',AUTOSELECT=YES,URI="audio_' +
+        language +
+        '.m3u8"'
+    )
+    .join("\n");
+  return new Response(
+    "#EXTM3U\n" +
+      media +
+      "\n#EXT-X-STREAM-INF:BANDWIDTH=2094419,RESOLUTION=1920x" +
+      height +
+      ',AUDIO="audio"\nindex.m3u8\n',
+    { status: 200 }
+  );
+};
+
 const MOVIE_URL = "https://img.rousav.tech/media/84ba08366bab854da1bf/index.m3u8";
 const ANIME_URL = "https://hikari.streamrip.fun/p/XFibzUCgdfTnMdyY6EfstIf0mglCzOplRbki54hmNd0fYb26ph6InGt-utMS_UjHSNUP7bmrRQC2DPMaO8axsmDuX1uRznC_3uB-ruetwrrld5tgOq1TBq9MIcWS6FqxPn5zEeb1xQ5PzNR4WU1c5mM818wUnLKG5ehKlCglFfAa25UzxuioVS3HjwSIQyj0wLcxDUoTso524coZgEKpRl0Yq3mvu_ooyFM6KjQvwUViN7SC9DxfkTuhG_Sy_KjXRQCCqknZudxiN8JnhkscNDy3TesY0msB8VQKu8WOfPx6hb1SYLBQ9ZMSqx7aAYSweWvA4kSA8noBs80iUWHXIEG3Lw7T73WfONqzkvjj7wXhvbI3kuhZ8e8h4qRb-lTpbupowTcmA8mTcs5jR6sBXYdWYCY27qxY8OL3JFlA1QkB0bQdCEwOKMNcPG3dzf7trZusrWbbNZ8SLk0f-yYYngUgLwkXPNKY99QJmv4-VisAe_-XUDdnq_DQJmau7yv_xhpVq1V-TSzwvhr9DXkp18-hdWX0suNz-xN8ounac5-Ec6-WhzyUCSgh0a_8ThrenFz4qA65nXPtJkP_IlFmCrPaBw";
 
@@ -93,9 +118,39 @@ test("returns the movie HLS master with Vidly's referer", async () => {
     assert.equal(stream.quality, "1080p");
     assert.equal(stream.type, "hls");
     assert.equal(stream.provider, "Vidly");
-    assert.equal(stream.language, "Original");
+    assert.equal(stream.language, "English / Hindi");
     assert.equal(stream.headers.Referer, "https://vidly.pro/");
     assert.equal(stream.headers["User-Agent"].includes("Mozilla/5.0"), true);
+    const pageCall = mock.calls.find((call) => call.url.includes("/movie/550"));
+    assert.equal(pageCall.headers["User-Agent"].includes("Mozilla/5.0"), true);
+  } finally {
+    mock.restore();
+  }
+});
+
+test("lists only the English and Hindi audio the master carries", async () => {
+  const mock = mockFetch([
+    { match: "/movie/550", response: () => page(payload([{ url: MOVIE_URL, type: "hls", quality: "1080p" }])) },
+    { match: "img.rousav.tech", response: () => masterWithAudio(1080, ["eng", "spa", "hin", "tam"]) }
+  ]);
+
+  try {
+    const [stream] = await getStreams(550, "movie");
+    assert.equal(stream.language, "English / Hindi");
+  } finally {
+    mock.restore();
+  }
+});
+
+test("a Hindi-only master is listed as Hindi, not English", async () => {
+  const mock = mockFetch([
+    { match: "/movie/550", response: () => page(payload([{ url: MOVIE_URL, type: "hls", quality: "1080p" }])) },
+    { match: "img.rousav.tech", response: () => masterWithAudio(1080, ["hin"]) }
+  ]);
+
+  try {
+    const [stream] = await getStreams(550, "movie");
+    assert.equal(stream.language, "Hindi");
   } finally {
     mock.restore();
   }
@@ -130,6 +185,24 @@ test("builds the TV path with season and episode", async () => {
   }
 });
 
+test("treats series and show ids as TV", async () => {
+  for (const mediaType of ["series", "show"]) {
+    const mock = mockFetch([
+      { match: "/tv/1396/1/1", response: () => page(payload([{ url: MOVIE_URL, type: "hls", quality: "1080p" }])) },
+      { match: "img.rousav.tech", response: () => master(1080) }
+    ]);
+
+    try {
+      const streams = await getStreams(1396, mediaType, 1, 1);
+      assert.equal(streams.length, 1, mediaType);
+      assert.ok(mock.calls.some((call) => call.url.includes("/tv/1396/1/1")), mediaType);
+      assert.ok(!mock.calls.some((call) => call.url.includes("/movie/")), mediaType);
+    } finally {
+      mock.restore();
+    }
+  }
+});
+
 test("resolves an imdb id through TMDB find", async () => {
   const mock = mockFetch([
     { match: "external_source=imdb_id", response: () => json({ tv_results: [], movie_results: [{ id: 550 }] }) },
@@ -160,7 +233,8 @@ test("keys a kitsu episode through ARM to the anime route", async () => {
               quality: "HD",
               subtitles: [
                 { url: "https://hikari.streamrip.fun/v/english", lang: "english", label: "English" },
-                { url: "https://hikari.streamrip.fun/v/ptbr", lang: "pt-br", label: "Portuguese (Brazil)" }
+                { url: "https://hikari.streamrip.fun/v/hindi", lang: "hindi", label: "Hindi" },
+                { url: "https://hikari.streamrip.fun/v/ptbr", lang: "pt-BR", label: "Portuguese (Brazil)" }
               ]
             }
           ])
@@ -176,7 +250,8 @@ test("keys a kitsu episode through ARM to the anime route", async () => {
     assert.equal(stream.url, ANIME_URL);
     assert.equal(stream.quality, "800p");
     assert.equal(stream.language, "Japanese");
-    assert.deepEqual(stream.subtitles.map((s) => s.language), ["en", "pt"]);
+    assert.deepEqual(stream.subtitles.map((s) => s.language), ["en", "hi"]);
+    assert.ok(stream.subtitles.every((s) => s.url.includes("/v/english") || s.url.includes("/v/hindi")));
     assert.equal(stream.subtitles[0].headers.Referer, "https://vidly.pro/");
     assert.ok(mock.calls.some((call) => call.url.includes("source=kitsu") && call.url.includes("id=11")));
     assert.ok(!mock.calls.some((call) => call.url.includes("/3/tv/")));
