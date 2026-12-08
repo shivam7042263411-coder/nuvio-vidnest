@@ -365,7 +365,7 @@ test("normalizes dialogue to a fixed size and bottom position, leaving signs alo
   // Gandhi Sans, 80px, white on a 4px black outline, bold, bottom-anchored.
   assert.equal(
     defaultStyle,
-    "Style: Default,Gandhi Sans,80,&H00FFFFFF,&H000000FF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,4,0,2,10,10,60,1"
+    "Style: Default,Gandhi Sans,80,&H00FFFFFF,&H000000FF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,4,0,2,0,0,60,1"
   );
 
   const opStyle = out.split("\n").find((line) => line.startsWith("Style: OP - ENG,"));
@@ -387,6 +387,30 @@ test("normalizes dialogue to a fixed size and bottom position, leaving signs alo
   assert.match(edStyle, /^Style: ED_Eng,Arial,32,/, "ED_Eng is treated as a sign, not dialogue");
   const edLine = out.split("\n").find((line) => line.includes("Ending"));
   assert.ok(edLine.includes("\\pos(480,200)"), "ED line keeps its own position");
+});
+
+test("per-line event margins cannot push dialogue off-grid", () => {
+  // A release that ships dialogue with MarginV=0 (glued to bottom edge) or
+  // MarginL=500 (shoved right) must still render at the fixed position.
+  const file = [
+    "[Script Info]",
+    "PlayResY: 1080",
+    "[V4+ Styles]",
+    "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
+    "Style: Default,Arial,72,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,2,0,2,10,10,10,1",
+    "[Events]",
+    "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
+    // MarginV=0 would glue to bottom edge; MarginL=500 would shove right — both must be overridden.
+    "Dialogue: 0,0:00:01.00,0:00:02.00,Default,,500,0,0,,Hello there",
+    "Dialogue: 0,0:00:03.00,0:00:04.00,Default,,0,500,300,,General Kenobi"
+  ].join("\n");
+
+  const out = normalizeAss(file);
+  const lines = out.split("\n").filter((l) => l.startsWith("Dialogue:"));
+  assert.equal(lines.length, 2);
+  // Both lines must have MarginV=60 (not 0 or 300) and MarginL/MarginR=0.
+  assert.ok(lines.every((l) => l.includes(",0,0,60,,")), "event margins normalized: " + JSON.stringify(lines));
+  assert.ok(!lines.some((l) => l.includes("500")), "horizontal margins cleared: " + JSON.stringify(lines));
 });
 
 test("hand-written style names: glued and misspelled signs stay signs", () => {
@@ -519,8 +543,8 @@ test("the /sub route converts an upstream .srt and still applies the fixed style
     const body = await response.text();
     assert.ok(body.includes("[Script Info]"));
     assert.ok(body.includes("Style: Default,Gandhi Sans,80,"));
-    assert.ok(body.includes("Dialogue: 0,0:00:03.00,0:00:04.50,Default,,0,0,0,,{\\i1}Hello there{\\i0}"));
-    assert.ok(body.includes("Dialogue: 0,0:00:05.00,0:00:06.00,Default,,0,0,0,,General Kenobi"));
+    assert.ok(body.includes("Dialogue: 0,0:00:03.00,0:00:04.50,Default,,0,0,60,,{\\i1}Hello there{\\i0}"));
+    assert.ok(body.includes("Dialogue: 0,0:00:05.00,0:00:06.00,Default,,0,0,60,,General Kenobi"));
     assert.ok(!body.includes("\\an8"), "an SRT position tag must not pin a line");
     assert.ok(body.includes("\n[Fonts]\nfontname: " + FONT_NAME + "\n"), "the font ships with the track");
   } finally {
