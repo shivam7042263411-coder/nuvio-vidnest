@@ -751,6 +751,24 @@ test("the /subdl route refuses junk ids and runs without a key", async () => {
   }
 });
 
+test("the /sub route falls back to the CDN when the advertised host 404s", async () => {
+  const mock = mockFetch([
+    { match: "lostdreamland.cc", response: () => new Response('{"error":"Item not found"}', { status: 404 }) },
+    { match: "fetch2.subtites4you.com", response: () => new Response(ASS_SAMPLE, { status: 200 }) }
+  ]);
+  try {
+    const response = await handleRequest(
+      new Request("https://addon.test/sub/" + encodeURIComponent("https://lostdreamland.cc/subtitles/abc/eng_3.ass") + ".ass")
+    );
+    assert.equal(response.status, 200);
+    const body = await response.text();
+    assert.ok(body.includes("Style: Default,Gandhi Sans,80,"));
+    assert.ok(body.includes("Hello there"));
+  } finally {
+    mock.restore();
+  }
+});
+
 test("the /sub route refuses a 200 that is not an ASS script", async () => {
   const mock = mockFetch([
     { match: "fetch2.subtites4you.com", response: () => new Response("<html>not found</html>", { status: 200 }) }

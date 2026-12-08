@@ -106,6 +106,7 @@ https://<this-worker>/sub/<encodeURIComponent("https://their.cdn/ep1.ass")>.ass
 Query strings survive (`.../ep1.ass?token=abc` works), and `.ssa` is handled the same way. Two things to know:
 
 - **The source host must be allowed.** `SUBTITLE_HOSTS` in `core.js` lists them (subdomains are covered). Add the host, redeploy, done — this is the only edit needed per provider.
+- **Reanime's subtitle host can lag its CDN.** The embed has advertised `lostdreamland.cc` while the files were still only on `fetch2.subtites4you.com`; `/sub/` retries the same path on the CDN before failing, so a host swap does not take the tracks down.
 - **Only `.ass`/`.ssa`.** `.srt`, `.sup` and image formats are not converted. Non-dialogue styles (signs, OP/ED) are passed through untouched.
 
 If a provider's track is already styled differently per release, this is what makes it look the same as the rest.

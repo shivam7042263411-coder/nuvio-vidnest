@@ -69,7 +69,7 @@ const SUB_TIMEOUT_MS = 15000;
 // known subtitle hosts: an open proxy would let anyone route arbitrary traffic
 // through the Worker. Add a provider's host here (subdomains are covered) and
 // redeploy — no other change is needed, /sub/ normalizes any of them.
-const SUBTITLE_HOSTS = ["subtites4you.com"];
+const SUBTITLE_HOSTS = ["subtites4you.com", "lostdreamland.cc"];
 
 function allowedSubHost(hostname) {
   const host = String(hostname || "").toLowerCase();
@@ -674,6 +674,25 @@ function ensureAssHeader(text) {
   return at < 0 ? body + "\n" + block : body.slice(0, at) + block + body.slice(at);
 }
 
+// Reanime's embed advertises a subtitle host that can lag behind its CDN: the
+// same path is still served by fetch2, so a miss on the advertised host is
+// retried there before failing.
+const SUB_FALLBACK = "https://fetch2.subtites4you.com";
+
+async function reanimeSubtitle(target) {
+  const load = async (href) => {
+    const text = ensureAssHeader(await request(href, {}, SUB_TIMEOUT_MS));
+    if (!looksLikeAss(text)) throw new Error("not a subtitle");
+    return text;
+  };
+  try {
+    return await load(target.href);
+  } catch (e) {
+    if (target.origin === SUB_FALLBACK) throw e;
+    return load(SUB_FALLBACK + target.pathname + target.search);
+  }
+}
+
 async function subtitleResponse(url) {
   try {
     const pathname = url.pathname;
@@ -683,8 +702,7 @@ async function subtitleResponse(url) {
     const shift = Number(url.searchParams.get("shift")) || 0;
     const asked = Number(url.searchParams.get("rate"));
     const rate = asked > 0 && asked !== Infinity ? asked : 1;
-    const text = ensureAssHeader(await request(upstream, {}, SUB_TIMEOUT_MS));
-    if (!looksLikeAss(text)) return new Response("", { status: 502 });
+    const text = await reanimeSubtitle(target);
     return new Response(embedAssFont(normalizeAss(retimeAss(text, shift, rate))), {
       headers: {
         "Content-Type": "text/plain; charset=utf-8",
