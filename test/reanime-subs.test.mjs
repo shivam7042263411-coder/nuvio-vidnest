@@ -57,13 +57,35 @@ const ASS_TRACKS = [
   { url: "https://fetch2.subtites4you.com/subtitles/abc/abc.srt", language: "English (Dubtitle(AI))", format: "srt", isDefault: false }
 ];
 
+// A special that only ships .srt, like Undead Unluck's Winter-hen.
+const SRT_TRACKS = [
+  { url: "https://fetch2.subtites4you.com/subtitles/s/s_eng_3.srt", language: "English (Forced)", format: "srt", isDefault: false },
+  { url: "https://fetch2.subtites4you.com/subtitles/s/s_eng_4.srt", language: "English (Track 4 (ENG))", format: "srt", isDefault: true },
+  { url: "https://fetch2.subtites4you.com/subtitles/s/s_eng_5.srt", language: "English (Dubtitle)", format: "srt", isDefault: false },
+  { url: "https://fetch2.subtites4you.com/subtitles/s/s_por_6.srt", language: "Portuguese (Track 6)", format: "srt", isDefault: false }
+];
+
+const SRT_SAMPLE = [
+  "1",
+  "00:00:01,000 --> 00:00:02,500",
+  "{\\an8}<i>Hello there</i>",
+  "",
+  "2",
+  "00:00:03,000 --> 00:00:04,000",
+  "General Kenobi",
+  ""
+].join("\n");
+
 test("parses every id shape Nuvio sends", () => {
-  assert.deepEqual(parseId("kitsu:11:45"), { source: "kitsu", value: "11", season: 0, episode: 45 });
-  assert.deepEqual(parseId("mal:21:1161"), { source: "mal", value: "21", season: 0, episode: 1161 });
-  assert.deepEqual(parseId("anilist:176496:1"), { source: "anilist", value: "176496", season: 0, episode: 1 });
-  assert.deepEqual(parseId("tmdb:127532:2:1"), { source: "tmdb", value: "127532", season: 2, episode: 1 });
-  assert.deepEqual(parseId("tvdb:389597:2:1"), { source: "tvdb", value: "389597", season: 2, episode: 1 });
-  assert.deepEqual(parseId("tt21209876:2:1"), { source: "imdb", value: "tt21209876", season: 2, episode: 1 });
+  assert.deepEqual(parseId("kitsu:11:45"), { source: "kitsu", value: "11", season: 0, episode: 45, seasonGiven: false });
+  assert.deepEqual(parseId("mal:21:1161"), { source: "mal", value: "21", season: 0, episode: 1161, seasonGiven: false });
+  assert.deepEqual(parseId("anilist:176496:1"), { source: "anilist", value: "176496", season: 0, episode: 1, seasonGiven: false });
+  assert.deepEqual(parseId("tmdb:127532:2:1"), { source: "tmdb", value: "127532", season: 2, episode: 1, seasonGiven: true });
+  assert.deepEqual(parseId("tvdb:389597:2:1"), { source: "tvdb", value: "389597", season: 2, episode: 1, seasonGiven: true });
+  assert.deepEqual(parseId("tt21209876:2:1"), { source: "imdb", value: "tt21209876", season: 2, episode: 1, seasonGiven: true });
+  // A TMDB special is season 0, distinct from an id with no season at all.
+  assert.equal(parseId("tmdb:127532:0:1").seasonGiven, true);
+  assert.equal(parseId("tmdb:127532").seasonGiven, false);
   assert.equal(parseId("not-an-id"), null);
 });
 
@@ -99,6 +121,28 @@ test("falls back to a signs-only English track when it is all Reanime has", asyn
     const subtitles = await getSubtitles("series", "mal:5:1");
     assert.equal(subtitles.length, 1);
     assert.equal(subtitles[0].label, "Reanime · English (Signs & Songs)");
+  } finally {
+    mock.restore();
+  }
+});
+
+test("falls back to the default English .srt when an episode has no .ass", async () => {
+  const mock = mockFetch([
+    { match: "api.ani.zip", response: () => json({ mappings: { anilist_id: 5, mal_id: 5 } }) },
+    {
+      match: "reanime.cz/api/flix/5/1",
+      response: () => json({ success: true, servers: [{ dataLink: "https://flixcloud.cc/e/srt?v=1" }] })
+    },
+    { match: "flixcloud.cc/e/srt", response: () => embed(SRT_TRACKS) }
+  ]);
+
+  try {
+    const subtitles = await getSubtitles("series", "mal:5:1", "https://addon.test");
+    assert.equal(subtitles.length, 1);
+    assert.equal(subtitles[0].label, "Reanime · English (Track 4 (ENG))");
+    assert.ok(subtitles[0].url.endsWith(".ass"));
+    const encoded = subtitles[0].url.slice("https://addon.test/sub/".length, -".ass".length);
+    assert.equal(decodeURIComponent(encoded), SRT_TRACKS[1].url);
   } finally {
     mock.restore();
   }
@@ -158,20 +202,20 @@ test("uses an AniList id directly, without a mapping hop", async () => {
   }
 });
 
-test("walks the AniList sequel chain for a TMDB season above 1", async () => {
+test("walks the Kitsu sequel chain for a TMDB season above 1", async () => {
   const mock = mockFetch([
-    { match: "api.ani.zip", response: () => json({ mappings: { anilist_id: 151807, mal_id: 52299 } }) },
     {
-      match: "graphql.anilist.co",
+      match: "api.ani.zip",
+      response: (target) =>
+        target.includes("kitsu_id=49085")
+          ? json({ mappings: { anilist_id: 176496, mal_id: 58567, kitsu_id: 49085 }, episodes: {} })
+          : json({ mappings: { anilist_id: 151807, mal_id: 52299, kitsu_id: 46415 }, episodes: {} })
+    },
+    {
+      match: "kitsu.io/api/edge/media-relationships",
       response: () =>
         json({
-          data: {
-            Media: {
-              relations: {
-                edges: [{ relationType: "SEQUEL", node: { id: 176496, type: "ANIME", format: "TV" } }]
-              }
-            }
-          }
+          included: [{ type: "anime", id: "49085", attributes: { subtype: "TV", canonicalTitle: "Season 2" } }]
         })
     },
     {
@@ -184,7 +228,62 @@ test("walks the AniList sequel chain for a TMDB season above 1", async () => {
   try {
     const subtitles = await getSubtitles("series", "tmdb:127532:2:1");
     assert.equal(subtitles.length, 1);
-    assert.ok(mock.calls.some((call) => call.url.includes("/api/flix/176496/1?mal=52299")));
+    assert.ok(mock.calls.some((call) => call.url.includes("/api/flix/176496/1?mal=58567")));
+    assert.ok(mock.calls.some((call) => call.url.includes("filter%5Brole%5D=sequel")));
+  } finally {
+    mock.restore();
+  }
+});
+
+test("an unresolvable season returns nothing instead of season 1's tracks", async () => {
+  const mock = mockFetch([
+    { match: "api.ani.zip", response: () => json({ mappings: { anilist_id: 151807, mal_id: 52299, kitsu_id: 46415 } }) },
+    { match: "kitsu.io/api/edge/media-relationships", response: () => json({ included: [] }) }
+  ]);
+
+  try {
+    assert.deepEqual(await getSubtitles("series", "tmdb:127532:3:1"), []);
+    assert.ok(!mock.calls.some((call) => call.url.includes("reanime.cz/api/flix/")));
+  } finally {
+    mock.restore();
+  }
+});
+
+test("maps a TMDB special (season 0) to its own AniList entry", async () => {
+  const mock = mockFetch([
+    {
+      match: "api.ani.zip",
+      response: (target) => {
+        if (target.includes("kitsu_id=49085")) {
+          return json({
+            mappings: { anilist_id: 179930, mal_id: 59435, kitsu_id: 49085 },
+            episodes: { 1: { seasonNumber: 0, episodeNumber: 1, title: { en: "TV Special" } } }
+          });
+        }
+        return json({ mappings: { anilist_id: 154116, mal_id: 52741, kitsu_id: 46415 }, episodes: {} });
+      }
+    },
+    {
+      match: "kitsu.io/api/edge/media-relationships",
+      response: () =>
+        json({
+          included: [{ type: "anime", id: "49085", attributes: { subtype: "special", canonicalTitle: "Winter-hen" } }]
+        })
+    },
+    {
+      match: "reanime.cz/api/flix/179930/1",
+      response: () => json({ success: true, servers: [{ dataLink: "https://flixcloud.cc/e/special?v=1" }] })
+    },
+    { match: "flixcloud.cc/e/special", response: () => embed(SRT_TRACKS) }
+  ]);
+
+  try {
+    const subtitles = await getSubtitles("series", "tmdb:209077:0:1", "https://addon.test");
+    assert.equal(subtitles.length, 1);
+    assert.equal(subtitles[0].label, "Reanime · English (Track 4 (ENG))");
+    assert.ok(subtitles[0].url.endsWith(".ass"));
+    assert.ok(mock.calls.some((call) => call.url.includes("/api/flix/179930/1?mal=59435")));
+    assert.ok(!mock.calls.some((call) => call.url.includes("/api/flix/154116/")));
   } finally {
     mock.restore();
   }
@@ -404,6 +503,26 @@ test("the /sub route proxies and normalizes an upstream .ass", async () => {
     assert.ok(!body.includes("\\pos(960,999)"));
     assert.ok(body.includes("\n[Fonts]\nfontname: " + FONT_NAME + "\n"), "the font ships with the track");
     assert.equal(decodeEmbeddedFont(body).length, 106728);
+  } finally {
+    mock.restore();
+  }
+});
+
+test("the /sub route converts an upstream .srt and still applies the fixed style", async () => {
+  const upstream = "https://fetch2.subtites4you.com/subtitles/s/s_eng_4.srt";
+  const mock = mockFetch([{ match: upstream, response: () => new Response(SRT_SAMPLE, { status: 200 }) }]);
+
+  try {
+    const path = "/sub/" + encodeURIComponent(upstream) + ".ass";
+    const response = await handleRequest(new Request("https://addon.test" + path + "?shift=2"));
+    assert.equal(response.status, 200);
+    const body = await response.text();
+    assert.ok(body.includes("[Script Info]"));
+    assert.ok(body.includes("Style: Default,Gandhi Sans,80,"));
+    assert.ok(body.includes("Dialogue: 0,0:00:03.00,0:00:04.50,Default,,0,0,0,,{\\i1}Hello there{\\i0}"));
+    assert.ok(body.includes("Dialogue: 0,0:00:05.00,0:00:06.00,Default,,0,0,0,,General Kenobi"));
+    assert.ok(!body.includes("\\an8"), "an SRT position tag must not pin a line");
+    assert.ok(body.includes("\n[Fonts]\nfontname: " + FONT_NAME + "\n"), "the font ships with the track");
   } finally {
     mock.restore();
   }

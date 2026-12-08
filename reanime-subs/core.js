@@ -40,7 +40,9 @@ import { embedAssFont } from "./font.js";
 const REANIME = "https://reanime.cz";
 const ANIZIP = "https://api.ani.zip/mappings";
 const ARM = "https://arm.haglund.dev/api/v2/ids";
-const ANILIST = "https://graphql.anilist.co";
+// Kitsu is the only anime relation database that answers Cloudflare Workers:
+// AniList blocks their egress outright with a 403.
+const KITSU = "https://kitsu.io/api/edge";
 
 const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Safari/537.36";
 
@@ -144,7 +146,13 @@ export function parseId(rawId) {
   const id = String(rawId == null ? "" : rawId).trim();
   let match = /^(kitsu|mal|myanimelist|anilist|anidb):(\d+)(?::(\d+))?$/i.exec(id);
   if (match) {
-    return { source: match[1].toLowerCase(), value: match[2], season: 0, episode: match[3] ? Number(match[3]) : 0 };
+    return {
+      source: match[1].toLowerCase(),
+      value: match[2],
+      season: 0,
+      episode: match[3] ? Number(match[3]) : 0,
+      seasonGiven: false
+    };
   }
   match = /^(tmdb|tvdb):(\d+)(?::(\d+))?(?::(\d+))?$/i.exec(id);
   if (match) {
@@ -152,16 +160,29 @@ export function parseId(rawId) {
       source: match[1].toLowerCase(),
       value: match[2],
       season: match[3] ? Number(match[3]) : 0,
-      episode: match[4] ? Number(match[4]) : 0
+      episode: match[4] ? Number(match[4]) : 0,
+      seasonGiven: match[3] !== undefined
     };
   }
   match = /^(tt\d{5,})(?::(\d+))?(?::(\d+))?$/i.exec(id);
   if (match) {
-    return { source: "imdb", value: match[1], season: match[2] ? Number(match[2]) : 0, episode: match[3] ? Number(match[3]) : 0 };
+    return {
+      source: "imdb",
+      value: match[1],
+      season: match[2] ? Number(match[2]) : 0,
+      episode: match[3] ? Number(match[3]) : 0,
+      seasonGiven: match[2] !== undefined
+    };
   }
   match = /^(\d+)(?::(\d+))?(?::(\d+))?$/.exec(id);
   if (match) {
-    return { source: "tmdb", value: match[1], season: match[2] ? Number(match[2]) : 0, episode: match[3] ? Number(match[3]) : 0 };
+    return {
+      source: "tmdb",
+      value: match[1],
+      season: match[2] ? Number(match[2]) : 0,
+      episode: match[3] ? Number(match[3]) : 0,
+      seasonGiven: match[2] !== undefined
+    };
   }
   return null;
 }
@@ -176,6 +197,8 @@ async function mapIds(source, value) {
       return {
         anilist: Number(mappings.anilist_id),
         mal: Number(mappings.mal_id) || 0,
+        kitsu: Number(mappings.kitsu_id) || 0,
+        episodes: (body && body.episodes) || {},
         titles: titlesFrom(body)
       };
     }
@@ -188,47 +211,81 @@ async function mapIds(source, value) {
       Accept: "application/json"
     });
     if (body && body.anilist) {
-      return { anilist: Number(body.anilist), mal: Number(body.myanimelist) || 0, titles: [] };
+      return {
+        anilist: Number(body.anilist),
+        mal: Number(body.myanimelist) || 0,
+        kitsu: 0,
+        episodes: {},
+        titles: []
+      };
     }
   } catch (e) {}
   return null;
 }
 
 // TMDB puts every anime season behind one show id, while AniList (and Reanime)
-// key each season separately. Walk the SEQUEL chain to reach season N.
-// shortcut: chains built from prequels/side stories are not followed; extend if
-// a multi-season show resolves to the wrong AniList entry.
-async function nextSeason(anilistId) {
+// key each season separately. Kitsu records the sequel relations, and ani.zip
+// maps each Kitsu id back to AniList; neither is blocked from Workers.
+// shortcut: only sequel relations are walked; a season exposed as a prequel or
+// side story resolves to nothing, never to the previous season's subtitles.
+async function kitsuRelations(kitsuId, role) {
+  if (!kitsuId) return [];
   const query =
-    "query($id:Int){Media(id:$id,type:ANIME){relations{edges{relationType node{id type format}}}}}";
+    "?filter%5Bsource_id%5D=" +
+    encodeURIComponent(kitsuId) +
+    (role ? "&filter%5Brole%5D=" + encodeURIComponent(role) : "") +
+    "&include=destination&page%5Blimit%5D=20";
   try {
-    const body = await requestJson(ANILIST, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Accept: "application/json" },
-      body: JSON.stringify({ query, variables: { id: anilistId } })
+    const body = await requestJson(KITSU + "/media-relationships" + query, {
+      headers: { Accept: "application/vnd.api+json" }
     });
-    const edges =
-      body && body.data && body.data.Media && body.data.Media.relations && body.data.Media.relations.edges;
-    const sequel = (Array.isArray(edges) ? edges : []).find(
-      (edge) =>
-        edge &&
-        edge.relationType === "SEQUEL" &&
-        edge.node &&
-        edge.node.type === "ANIME" &&
-        edge.node.format !== "MOVIE"
-    );
-    return sequel ? Number(sequel.node.id) || 0 : 0;
+    return Array.isArray(body && body.included) ? body.included : [];
   } catch (e) {
-    return 0;
+    return [];
   }
 }
 
-async function seasonAnilist(anilistId, season) {
-  let current = anilistId;
+async function nextSeason(kitsuId) {
+  const sequel = (await kitsuRelations(kitsuId, "sequel")).find(
+    (row) =>
+      row &&
+      row.type === "anime" &&
+      row.attributes &&
+      String(row.attributes.subtype || "").toLowerCase() !== "movie"
+  );
+  return sequel ? Number(sequel.id) || 0 : 0;
+}
+
+function hasEpisode(episodes, season, episode) {
+  return Object.values(episodes || {}).some(
+    (row) => Number(row && row.seasonNumber) === season && Number(row && row.episodeNumber) === episode
+  );
+}
+
+// A TMDB special (season 0) is its own AniList entry: Undead Unluck's Winter
+// special is a sequel of the TV entry, not episode 1 of it. Find the related
+// entry whose own episode list places this episode in season 0.
+async function specialSeason(kitsuId, episode) {
+  for (const row of await kitsuRelations(kitsuId)) {
+    if (!row || row.type !== "anime" || String(row.id) === String(kitsuId)) continue;
+    const mapped = await mapIds("kitsu", row.id);
+    if (mapped && hasEpisode(mapped.episodes, 0, episode)) return mapped;
+  }
+  return null;
+}
+
+async function resolveSeason(mapping, season, episode) {
+  if (season === 1) return mapping;
+  if (season === 0) {
+    if (hasEpisode(mapping.episodes, 0, episode)) return mapping;
+    return specialSeason(mapping.kitsu, episode);
+  }
+  let current = mapping;
   for (let step = 1; step < season; step++) {
-    const next = await nextSeason(current);
-    if (!next) return anilistId;
-    current = next;
+    const next = await nextSeason(current.kitsu);
+    if (!next) return null;
+    current = await mapIds("kitsu", next);
+    if (!current || !current.anilist) return null;
   }
   return current;
 }
@@ -280,6 +337,11 @@ export function parseSubtitleTracks(html) {
 export function isAss(track) {
   const path = String(track.url).split("?")[0];
   return /\.(ass|ssa)$/i.test(path) || track.format === "ass" || track.format === "ssa";
+}
+
+function isSrt(track) {
+  const path = String(track.url).split("?")[0];
+  return /\.srt$/i.test(path) || track.format === "srt";
 }
 
 export function languageCode(label) {
@@ -519,7 +581,7 @@ async function reanimeTracks(anilistId, malId, episode) {
   const english = [];
   for (const page of pages) {
     for (const track of parseSubtitleTracks(page)) {
-      if (!isAss(track) || !isEnglish(track.language) || seen.has(track.url)) continue;
+      if ((!isAss(track) && !isSrt(track)) || !isEnglish(track.language) || seen.has(track.url)) continue;
       seen.add(track.url);
       english.push(track);
     }
@@ -528,7 +590,15 @@ async function reanimeTracks(anilistId, malId, episode) {
   // Keep full dialogue tracks. If a title only ships signs/forced tracks, fall
   // back to them rather than returning nothing.
   const full = english.filter(isFullTrack);
-  const chosen = full.length ? full : english;
+  const ass = full.filter(isAss);
+  let chosen = ass;
+  if (!ass.length) {
+    // Some specials only ship .srt. The default track is the full dialogue one;
+    // dubtitles read the dub script against a sub stream, so skip them.
+    const srt = full.filter((track) => isSrt(track) && !/dubtitle/i.test(track.language));
+    if (srt.length) chosen = [srt.find((track) => track.isDefault) || srt[0]];
+    else chosen = english.filter(isAss);
+  }
   // Reanime flags the canonical full track default:true; put it first so the
   // player's auto-pick is the one that lines up.
   chosen.sort((a, b) => Number(b.isDefault) - Number(a.isDefault));
@@ -547,23 +617,32 @@ export async function getSubtitles(mediaType, rawId, origin = "", env = {}) {
   // An AniList id is already what Reanime keys on; skip the mapping hop.
   const mapping =
     parsed.source === "anilist"
-      ? { anilist: Number(parsed.value), mal: 0 }
+      ? { anilist: Number(parsed.value), mal: 0, kitsu: 0, episodes: {} }
       : await mapIds(parsed.source, parsed.value);
   if (!mapping || !mapping.anilist) return [];
 
-  const anilistId = parsed.season > 1 ? await seasonAnilist(mapping.anilist, parsed.season) : mapping.anilist;
   const episode = parsed.episode > 0 ? parsed.episode : 1;
+  const season = parsed.seasonGiven ? parsed.season : 1;
+  // A season that cannot be resolved must not fall back to season 1: that is a
+  // different episode's subtitle, which is exactly how a special plays "way off".
+  const resolved = await resolveSeason(mapping, season, episode);
+  if (!resolved) return [];
+
+  const anilistId = resolved.anilist;
+  const malId = resolved.mal || mapping.mal;
 
   // Reanime is the only source for now; the label below keeps room for more.
   // Sources are independent: a keyed one that is missing or broken must never
   // take the others down with it.
-  const titles = mapping.titles && mapping.titles.length
-    ? mapping.titles
-    : subdlKey(env) ? await aniZipTitles(anilistId).catch(() => []) : [];
+  const titles = resolved.titles && resolved.titles.length
+    ? resolved.titles
+    : mapping.titles && mapping.titles.length
+      ? mapping.titles
+      : subdlKey(env) ? await aniZipTitles(anilistId).catch(() => []) : [];
 
   const [reanime, subdl] = await Promise.all([
-    reanimeTracks(anilistId, mapping.mal, episode).catch(() => []),
-    subdlTracks(titles, mediaType, parsed.season || 1, episode, env).catch(() => [])
+    reanimeTracks(anilistId, malId, episode).catch(() => []),
+    subdlTracks(titles, mediaType, season, episode, env).catch(() => [])
   ]);
 
   const out = reanime.map((track) => {
@@ -654,6 +733,10 @@ function looksLikeAss(text) {
   return /^\[Script Info\]/im.test(text) && /^Dialogue:/m.test(text);
 }
 
+function looksLikeSrt(text) {
+  return /\d{1,2}:\d{2}:\d{2}[,.]\d{1,3}\s*-->\s*\d{1,2}:\d{2}:\d{2}[,.]\d{1,3}/.test(String(text || ""));
+}
+
 // Some uploads are dialogue-only — no [Script Info], no styles — so the fixed
 // look would have nothing to rewrite. Supply the missing header, and only that.
 const ASS_HEADER = "[Script Info]\nScriptType: v4.00+\nPlayResX: 1920\nPlayResY: 1080\nWrapStyle: 0\n";
@@ -661,6 +744,60 @@ const ASS_FORMAT =
   "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding";
 const ASS_STYLE =
   "Style: Default,Gandhi Sans,80,&H00FFFFFF,&H000000FF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,4,0,2,10,10,60,1";
+const ASS_EVENT_FORMAT = "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text";
+
+// Reanime ships a plain .srt for some specials (Undead Unluck Winter-hen is one)
+// while every TV episode has .ass. Convert the default track so those episodes
+// still get the fixed dialogue look instead of an unstyled player default.
+export function srtToAss(text) {
+  const blocks = String(text || "")
+    .replace(/^\uFEFF/, "")
+    .replace(/\r\n?/g, "\n")
+    .split(/\n{2,}/);
+  const events = [];
+  for (const block of blocks) {
+    const lines = block.split("\n").filter((line) => line.trim() !== "");
+    const at = lines.findIndex((line) => line.includes("-->"));
+    if (at < 0) continue;
+    const time = /(\d{1,2}:\d{2}:\d{2}[,.]\d{1,3})\s*-->\s*(\d{1,2}:\d{2}:\d{2}[,.]\d{1,3})/.exec(lines[at]);
+    if (!time) continue;
+    const start = assTimeToSeconds(time[1]);
+    const end = assTimeToSeconds(time[2]);
+    if (start === null || end === null) continue;
+    const body = lines
+      .slice(at + 1)
+      .join("\n")
+      .replace(/\{[^}]*\}/g, "")
+      .replace(/[{}]/g, "")
+      .replace(/<br\s*\/?>/gi, "\n")
+      .replace(/<i[^>]*>/gi, "{\\i1}")
+      .replace(/<\/i>/gi, "{\\i0}")
+      .replace(/<b[^>]*>/gi, "{\\b1}")
+      .replace(/<\/b>/gi, "{\\b0}")
+      .replace(/<u[^>]*>/gi, "{\\u1}")
+      .replace(/<\/u>/gi, "{\\u0}")
+      .replace(/<[^>]+>/g, "")
+      .replace(/\n/g, "\\N")
+      .trim();
+    if (!body) continue;
+    events.push(
+      "Dialogue: 0," + formatAssTime(start) + "," + formatAssTime(end) + ",Default,,0,0,0,," + body
+    );
+  }
+  if (!events.length) return "";
+  return (
+    ASS_HEADER +
+    "\n[V4+ Styles]\n" +
+    ASS_FORMAT +
+    "\n" +
+    ASS_STYLE +
+    "\n\n[Events]\n" +
+    ASS_EVENT_FORMAT +
+    "\n" +
+    events.join("\n") +
+    "\n"
+  );
+}
 
 function ensureAssHeader(text) {
   let body = String(text).replace(/^\uFEFF/, "");
@@ -681,9 +818,14 @@ const SUB_FALLBACK = "https://fetch2.subtites4you.com";
 
 async function reanimeSubtitle(target) {
   const load = async (href) => {
-    const text = ensureAssHeader(await request(href, {}, SUB_TIMEOUT_MS));
-    if (!looksLikeAss(text)) throw new Error("not a subtitle");
-    return text;
+    const raw = await request(href, {}, SUB_TIMEOUT_MS);
+    const withHeader = ensureAssHeader(raw);
+    if (looksLikeAss(withHeader)) return withHeader;
+    if (looksLikeSrt(raw)) {
+      const converted = srtToAss(raw);
+      if (looksLikeAss(converted)) return converted;
+    }
+    throw new Error("not a subtitle");
   };
   try {
     return await load(target.href);
@@ -696,7 +838,7 @@ async function reanimeSubtitle(target) {
 async function subtitleResponse(url) {
   try {
     const pathname = url.pathname;
-    const upstream = decodeURIComponent(pathname.slice("/sub/".length).replace(/\.(ass|ssa)$/i, ""));
+    const upstream = decodeURIComponent(pathname.slice("/sub/".length).replace(/\.(ass|ssa|srt)$/i, ""));
     const target = new URL(upstream);
     if (!allowedSubHost(target.hostname)) return new Response("", { status: 400 });
     const shift = Number(url.searchParams.get("shift")) || 0;

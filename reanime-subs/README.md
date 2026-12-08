@@ -49,10 +49,10 @@ On a TV box pointing at your computer, use the computer's LAN IP, e.g. `http://1
 1. Reads the id Nuvio passes: `kitsu:11:45`, `mal:21:1161`, `anilist:176496:1`, `anidb:…`, `tmdb:127532:2:1`, `tvdb:…`, `tt21209876:2:1`.
 2. Maps it to an AniList id with [ani.zip](https://api.ani.zip) (ARM as fallback), because Reanime's player endpoint is keyed by AniList id.
 3. Asks Reanime: `GET /api/flix/<anilistId>/<episode>?mal=<malId>` and follows each `flixcloud.cc/e/<aid>` embed.
-4. Returns only English `.ass`/`.ssa` **full-dialogue** tracks, with Reanime's `default:true` track first. Reanime also lists `.srt`/`.sup`, other languages, and signs-only/forced/honorific tracks; those are dropped because a player that auto-picks one shows only OP/ED text at odd moments — which reads as "out of sync".
+4. Returns only English **full-dialogue** tracks, with Reanime's `default:true` track first. Reanime's `.ass`/`.ssa` releases are used as-is; when an episode has no ASS at all (usually a special), its default English `.srt` is converted to ASS with the same fixed style. `.sup`, other languages, and signs-only/forced/honorific tracks are dropped because a player that auto-picks one shows only OP/ED text at odd moments — which reads as "out of sync".
 5. Serves each file through `/sub/<encoded>.ass` (Reanime) or `/subdl/<id>.ass` (SubDL), which rewrite its geometry so every stream looks identical (see below).
 
-TMDB shows put every anime season behind one show id, while Reanime keys each season separately, so a season above 1 is walked through AniList's SEQUEL relations.
+TMDB shows put every anime season behind one show id, while Reanime keys each season separately. A season above 1 is walked through Kitsu's sequel relations (AniList blocks Workers' egress with a 403). If the season cannot be resolved, nothing is returned rather than season 1's subtitles, which would play at the wrong episode.
 
 ## Fixed size, position, font and style
 
@@ -97,7 +97,7 @@ Set any key to `null` to keep whatever the release shipped for that field. `Font
 
 ## Using the fixer with other .ass sources
 
-`/sub/` is not Reanime-specific — it fetches any `.ass`/`.ssa` URL, rewrites the dialogue style and embeds the font. Any provider (yours or a third party's) can use it as a shared styler:
+`/sub/` is not Reanime-specific — it fetches any `.ass`/`.ssa`/`.srt` URL, rewrites the dialogue style and embeds the font. Any provider (yours or a third party's) can use it as a shared styler:
 
 ```
 https://<this-worker>/sub/<encodeURIComponent("https://their.cdn/ep1.ass")>.ass
@@ -107,7 +107,7 @@ Query strings survive (`.../ep1.ass?token=abc` works), and `.ssa` is handled the
 
 - **The source host must be allowed.** `SUBTITLE_HOSTS` in `core.js` lists them (subdomains are covered). Add the host, redeploy, done — this is the only edit needed per provider.
 - **Reanime's subtitle host can lag its CDN.** The embed has advertised `lostdreamland.cc` while the files were still only on `fetch2.subtites4you.com`; `/sub/` retries the same path on the CDN before failing, so a host swap does not take the tracks down.
-- **Only `.ass`/`.ssa`.** `.srt`, `.sup` and image formats are not converted. Non-dialogue styles (signs, OP/ED) are passed through untouched.
+- **ASS, SSA and SRT.** ASS/SSA keep their signs and are restyled. SRT is converted to ASS first (inline `<i>`/`<b>` become ASS tags, position tags are dropped) so it gets the same fixed dialogue look. `.sup` and image formats are not converted.
 
 If a provider's track is already styled differently per release, this is what makes it look the same as the rest.
 
@@ -218,7 +218,7 @@ path like `/subdl/` so the key never reaches the player.
 
 - Reanime must carry the title. Nothing is returned for a show it does not host.
 - Only English tracks are returned. Reanime marks the canonical full track `default:true`; it is listed first.
-- Tracks are `.ass`/`.ssa` only, and only ones that actually contain dialogue: an `.srt` upload is not listed, and a file with no `Dialogue:` line is not served.
+- Reanime tracks are `.ass`/`.ssa`; if an episode has only `.srt`, its default English track is converted to ASS. A file with no dialogue cues is never served. SubDL uploads are still `.ass`/`.ssa` only.
 - SubDL rows named only `.zip` are not listed: checking them would cost one of the ~50 downloads per 8 hours that the host allows.
 - A small constant offset can still appear when Reanime's subtitle release differs from the video release you play (TV vs BluRay, different encode). Several English entries are returned when Reanime has them, so try the next one — the mismatched release is the cause, not the addon.
-- A multi-season show that AniList does not chain by SEQUEL relations may resolve to the wrong season.
+- A multi-season show whose seasons Kitsu does not chain by sequel relations returns no tracks rather than another season's subtitles.
