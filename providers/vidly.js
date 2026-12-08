@@ -435,6 +435,85 @@ async function pageStreams(path, isAnime) {
   }
 }
 
+var ANILIST_API = "https://graphql.anilist.co";
+// AniList formats that TMDB keeps in a show's season 0.
+var SPECIAL_FORMATS = { SPECIAL: true, TV_SPECIAL: true, OVA: true, ONA: true };
+
+function pad2(value) {
+  return value == null || value === "" ? "" : (value < 10 ? "0" : "") + value;
+}
+
+function dateKey(date) {
+  if (!date || !date.year) return "";
+  return date.year + "-" + pad2(date.month) + "-" + pad2(date.day);
+}
+
+async function anilistRelations(anilistId) {
+  var response = await fetch(ANILIST_API, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Accept: "application/json" },
+    body: JSON.stringify({
+      query:
+        "query($id:Int){Media(id:$id,type:ANIME){relations{edges{relationType node{id format episodes startDate{year month day}}}}}}",
+      variables: { id: Number(anilistId) }
+    })
+  });
+  if (!response.ok) return [];
+  var body = JSON.parse(await response.text());
+  var edges = body && body.data && body.data.Media && body.data.Media.relations && body.data.Media.relations.edges;
+  return Array.isArray(edges) ? edges : [];
+}
+
+// TMDB keeps specials inside the parent show as season 0, while AniList gives
+// each special its own entry, so the parent's ids cannot fetch one. Return the
+// special's AniList id and its episode, or null when it cannot be identified —
+// better an empty row than episode 1 of the main show.
+async function seasonZeroSpecial(tmdbId, episode) {
+  if (!isPositiveInt(tmdbId)) return null;
+  var main = "";
+  try {
+    var zip = await requestJson(ANIZIP_API + "?themoviedb_id=" + encodeURIComponent(tmdbId), { Accept: "application/json" });
+    main = zip && zip.mappings && isPositiveInt(zip.mappings.anilist_id) ? String(zip.mappings.anilist_id) : "";
+  } catch (e) {}
+  if (!main) return null;
+
+  var edges = [];
+  try {
+    edges = await anilistRelations(main);
+  } catch (e) {
+    return null;
+  }
+  var candidates = [];
+  edges.forEach(function (edge) {
+    var node = edge && edge.node;
+    if (!node || !isPositiveInt(node.id) || !SPECIAL_FORMATS[String(node.format || "").toUpperCase()]) return;
+    if (!(Number(node.episodes) > 0)) return;
+    candidates.push(node);
+  });
+  if (!candidates.length) return null;
+
+  // One special: TMDB and AniList agree on which entry it is.
+  if (candidates.length === 1) {
+    var only = candidates[0];
+    var within = Number(only.episodes) === 1 ? 1 : Number(episode || 1);
+    if (!(within > 0) || within > Number(only.episodes)) within = 1;
+    return { id: String(only.id), episode: within };
+  }
+
+  // Several specials: pair by air date so the request cannot land on a
+  // different special.
+  var airDate = "";
+  try {
+    var info = await tmdbJson("/3/tv/" + encodeURIComponent(tmdbId) + "/season/0/episode/" + encodeURIComponent(episode || 1));
+    airDate = info && typeof info.air_date === "string" ? info.air_date : "";
+  } catch (e) {}
+  if (!airDate) return null;
+  var matches = candidates.filter(function (node) {
+    return dateKey(node.startDate) === airDate;
+  });
+  return matches.length === 1 ? { id: String(matches[0].id), episode: 1 } : null;
+}
+
 async function getStreams(rawId, mediaType, season, episode) {
   try {
     var type = String(mediaType || "").toLowerCase();
@@ -445,6 +524,18 @@ async function getStreams(rawId, mediaType, season, episode) {
     var hasEpisode = isPositiveInt(episode) && Number(episode) > 0;
 
     var tmdbId = await resolveTmdbId(rawId);
+
+    // Season 0 is a special, not a season. Vidly's show endpoint falls back to
+    // episode 1 for it, so a special only ever comes from its own anime entry.
+    if (isPositiveInt(season) && Number(season) === 0 && (isTv || isAnime || rawEpisode > 0)) {
+      var special = await seasonZeroSpecial(tmdbId, episode || rawEpisode);
+      if (special) {
+        var specialStreams = await pageStreams("/anime/" + special.id + "/" + special.episode + "/sub", true);
+        if (specialStreams.length) return specialStreams;
+      }
+      log("special " + rawId + " S0E" + (episode || rawEpisode) + " -> no stream");
+      return [];
+    }
 
     // An anime film has no episode and takes the movie route.
     if (isAnime && (hasEpisode || rawEpisode > 0)) {

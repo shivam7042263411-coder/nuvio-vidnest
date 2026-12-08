@@ -1,6 +1,6 @@
 {
   "name": "Direct MP4",
-  "version": "3.10.1",
+  "version": "3.10.2",
   "description": "Direct MP4 from VidLink and MovieBox, plus HLS from Vidly and MegaPlay. Movies and shows in 1080p/4K when available, best quality otherwise; English and Hindi audio; anime in the original Japanese audio.",
   "scrapers": [
     {

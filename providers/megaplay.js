@@ -24,6 +24,10 @@ var ARM_API = "https://arm.haglund.dev/api/v2/ids";
 var ARM_SOURCES = { kitsu: "kitsu", mal: "myanimelist", myanimelist: "myanimelist", anilist: "anilist", anidb: "anidb" };
 var ANIZIP_API = "https://api.ani.zip/mappings";
 var ANIZIP_KEYS = { kitsu: "kitsu_id", mal: "mal_id", myanimelist: "mal_id", anilist: "anilist_id", anidb: "anidb_id", thetvdb: "thetvdb_id", imdb: "imdb_id", tmdb: "themoviedb_id", themoviedb: "themoviedb_id" };
+var ANILIST_API = "https://graphql.anilist.co";
+var TMDB_KEY = "1865f43a0549ca50d341dd9ab8b29f49";
+// AniList formats that TMDB keeps in a show's season 0.
+var SPECIAL_FORMATS = { SPECIAL: true, TV_SPECIAL: true, OVA: true, ONA: true };
 
 // MegaPlay's fixed source-encryption key/iv, zero-padded to the AES sizes.
 var SOURCE_ENC_KEY = "i?LMTAx0Q6,:}50U";
@@ -132,6 +136,118 @@ async function resolveMalId(rawId, allowTmdb) {
   if (source === "tmdb" && !allowTmdb && !/^tmdb[:/]/i.test(String(rawId == null ? "" : rawId).trim())) return "";
   if (!ARM_SOURCES[source] && !ANIZIP_KEYS[source]) return "";
   return await mapAnime(source, value);
+}
+
+async function tmdbJson(path) {
+  var hosts = ["https://api.themoviedb.org", "https://api.tmdb.org"];
+  var query = path + (path.indexOf("?") < 0 ? "?api_key=" : "&api_key=") + TMDB_KEY;
+  for (var i = 0; i < hosts.length; i++) {
+    try {
+      return await requestJson(hosts[i] + query, { Accept: "application/json" });
+    } catch (e) {}
+  }
+  return null;
+}
+
+// Any id -> a TMDB id, used to look up the parent show of a season-0 special.
+async function tmdbIdOf(rawId) {
+  var parsed = parseAnyId(rawId);
+  if (!parsed) return "";
+  if (parsed.source === "tmdb") return parsed.value;
+  var armSource = ARM_SOURCES[parsed.source];
+  if (armSource) {
+    try {
+      var arm = await requestJson(ARM_API + "?source=" + armSource + "&id=" + encodeURIComponent(parsed.value), { Accept: "application/json" });
+      var tmdb = arm && arm.themoviedb != null ? String(arm.themoviedb).split(",")[0].trim() : "";
+      if (isPositiveInt(tmdb)) return tmdb;
+    } catch (e) {}
+  }
+  var zipKey = ANIZIP_KEYS[parsed.source];
+  if (!zipKey) return "";
+  try {
+    var zip = await requestJson(ANIZIP_API + "?" + zipKey + "=" + encodeURIComponent(parsed.value), { Accept: "application/json" });
+    var mapped = zip && zip.mappings && zip.mappings.themoviedb_id;
+    return isPositiveInt(mapped) ? String(mapped) : "";
+  } catch (e) {
+    return "";
+  }
+}
+
+function pad2(value) {
+  return value == null || value === "" ? "" : (value < 10 ? "0" : "") + value;
+}
+
+function dateKey(date) {
+  if (!date || !date.year) return "";
+  return date.year + "-" + pad2(date.month) + "-" + pad2(date.day);
+}
+
+async function anilistRelations(anilistId) {
+  var response = await fetch(ANILIST_API, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Accept: "application/json" },
+    body: JSON.stringify({
+      query:
+        "query($id:Int){Media(id:$id,type:ANIME){relations{edges{relationType node{id format episodes startDate{year month day}}}}}}",
+      variables: { id: Number(anilistId) }
+    })
+  });
+  if (!response.ok) return [];
+  var body = JSON.parse(await response.text());
+  var edges = body && body.data && body.data.Media && body.data.Media.relations && body.data.Media.relations.edges;
+  return Array.isArray(edges) ? edges : [];
+}
+
+// TMDB keeps specials inside the parent show as season 0, while AniList gives
+// each special its own entry; MegaPlay is keyed by the entry's MAL id. Pair the
+// TMDB special with its AniList entry, or return null rather than episode 1 of
+// the main show.
+async function seasonZeroMAL(tmdbId, episode) {
+  if (!isPositiveInt(tmdbId)) return null;
+  var main = "";
+  try {
+    var zip = await requestJson(ANIZIP_API + "?themoviedb_id=" + encodeURIComponent(tmdbId), { Accept: "application/json" });
+    main = zip && zip.mappings && isPositiveInt(zip.mappings.anilist_id) ? String(zip.mappings.anilist_id) : "";
+  } catch (e) {}
+  if (!main) return null;
+
+  var edges = [];
+  try {
+    edges = await anilistRelations(main);
+  } catch (e) {
+    return null;
+  }
+  var candidates = [];
+  edges.forEach(function (edge) {
+    var node = edge && edge.node;
+    if (!node || !isPositiveInt(node.id) || !SPECIAL_FORMATS[String(node.format || "").toUpperCase()]) return;
+    if (!(Number(node.episodes) > 0)) return;
+    candidates.push(node);
+  });
+  if (!candidates.length) return null;
+
+  var chosen = null;
+  var within = 1;
+  if (candidates.length === 1) {
+    chosen = candidates[0];
+    within = Number(chosen.episodes) === 1 ? 1 : Number(episode || 1);
+    if (!(within > 0) || within > Number(chosen.episodes)) within = 1;
+  } else {
+    var airDate = "";
+    try {
+      var info = await tmdbJson("/3/tv/" + encodeURIComponent(tmdbId) + "/season/0/episode/" + encodeURIComponent(episode || 1));
+      airDate = info && typeof info.air_date === "string" ? info.air_date : "";
+    } catch (e) {}
+    if (!airDate) return null;
+    var matches = candidates.filter(function (node) {
+      return dateKey(node.startDate) === airDate;
+    });
+    if (matches.length !== 1) return null;
+    chosen = matches[0];
+  }
+
+  var mal = await mapAnime("anilist", String(chosen.id));
+  return mal ? { mal: mal, episode: within } : null;
 }
 
 // The source key and iv are ASCII and zero-padded, so no TextEncoder is
@@ -295,19 +411,33 @@ function englishSubtitles(tracks) {
 
 async function getStreams(rawId, mediaType, season, episode) {
   try {
-    // A TMDB id is only mapped for series/anime requests, so plain movies
-    // never spend a mapping request. Nuvio passes anime with season=null and
-    // an absolute episode, while ordinary TV requests have a season.
-    var allowTmdb = mediaType === "anime" ||
-      (isPositiveInt(episode) && Number(episode) > 0 &&
-        ((isPositiveInt(season) && Number(season) > 0) || season == null));
-    var malId = await resolveMalId(rawId, allowTmdb);
-    if (!malId) {
-      log("not an anime id: " + rawId);
-      return [];
+    var malId = "";
+    var specialEpisode = 0;
+    // Season 0 is a special. MegaPlay keeps each special as its own MAL entry,
+    // so the parent show's MAL id would return episode 1 of the series.
+    if (isPositiveInt(season) && Number(season) === 0) {
+      var special = await seasonZeroMAL(await tmdbIdOf(rawId), episode);
+      if (!special) {
+        log("special " + rawId + " S0E" + episode + " -> no stream");
+        return [];
+      }
+      malId = special.mal;
+      specialEpisode = special.episode;
+    } else {
+      // A TMDB id is only mapped for series/anime requests, so plain movies
+      // never spend a mapping request. Nuvio passes anime with season=null and
+      // an absolute episode, while ordinary TV requests have a season.
+      var allowTmdb = mediaType === "anime" ||
+        (isPositiveInt(episode) && Number(episode) > 0 &&
+          ((isPositiveInt(season) && Number(season) > 0) || season == null));
+      malId = await resolveMalId(rawId, allowTmdb);
+      if (!malId) {
+        log("not an anime id: " + rawId);
+        return [];
+      }
     }
 
-    var episodeNumber = episodeFromVideoId(rawId);
+    var episodeNumber = specialEpisode || episodeFromVideoId(rawId);
     if (!episodeNumber && isPositiveInt(episode) && Number(episode) > 0) episodeNumber = Number(episode);
     if (!episodeNumber) episodeNumber = 1;
 

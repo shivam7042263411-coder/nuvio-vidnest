@@ -141,8 +141,8 @@ async function animeMapping(source, value) {
         { Accept: "application/json" }
       );
       var tmdb = arm && arm.themoviedb != null ? String(arm.themoviedb).split(",")[0].trim() : "";
-      var season = arm && arm["themoviedb-season"] != null ? parseInt(arm["themoviedb-season"], 10) : 0;
-      if (isPositiveInt(tmdb)) return { tmdb: tmdb, season: season > 0 ? season : 1 };
+      var entrySeason = arm && arm["themoviedb-season"] != null ? parseInt(arm["themoviedb-season"], 10) : null;
+      if (isPositiveInt(tmdb)) return { tmdb: tmdb, season: entrySeason > 0 ? entrySeason : 1, special: entrySeason === 0 };
     } catch (e) {}
   }
   var zipKey = ANIZIP_KEYS[source];
@@ -211,23 +211,23 @@ function parseAnyId(rawId) {
 // try TMDB's own find first, then ani.zip; anything else falls back to ani.zip.
 async function resolveId(rawId) {
   var parsed = parseAnyId(rawId);
-  if (!parsed) return { id: "", anime: false, season: 1 };
+  if (!parsed) return { id: "", anime: false, season: 1, special: false };
   var source = parsed.source;
   var value = parsed.value;
-  if (source === "tmdb") return { id: value, anime: false, season: 1 };
+  if (source === "tmdb") return { id: value, anime: false, season: 1, special: false };
 
   var anime = Object.prototype.hasOwnProperty.call(ARM_SOURCES, source);
   if (source === "thetvdb") {
     var byTvdb = await tmdbFind("tvdb_id", value);
-    if (byTvdb) return { id: byTvdb, anime: anime, season: 1 };
+    if (byTvdb) return { id: byTvdb, anime: anime, season: 1, special: false };
   }
   if (source === "imdb") {
     var byImdb = await tmdbFind("imdb_id", value);
-    if (byImdb) return { id: byImdb, anime: anime, season: 1 };
+    if (byImdb) return { id: byImdb, anime: anime, season: 1, special: false };
   }
   var mapped = await animeMapping(source, value);
-  if (mapped) return { id: mapped.tmdb, anime: anime, season: mapped.season };
-  return { id: "", anime: anime, season: 1 };
+  if (mapped) return { id: mapped.tmdb, anime: anime, season: mapped.season, special: !!mapped.special };
+  return { id: "", anime: anime, season: 1, special: false };
 }
 
 // Anime catalogues number episodes within a single entry (Naruto: 1..220 in
@@ -399,6 +399,13 @@ async function getStreams(tmdbId, mediaType, season, episode) {
     var resolved = await resolveId(tmdbId);
     if (!resolved.id) {
       log("could not resolve a TMDB id from " + tmdbId);
+      return [];
+    }
+    // VidLink keys an episode by the show's season 1, and its API answers null
+    // for season 0, so a special cannot be fetched here. Leave it empty rather
+    // than handing back episode 1 of the main show.
+    if (resolved.special || (isPositiveInt(season) && Number(season) === 0)) {
+      log("VidLink has no specials for " + tmdbId);
       return [];
     }
     var id = resolved.id;

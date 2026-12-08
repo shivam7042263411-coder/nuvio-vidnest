@@ -363,3 +363,53 @@ test("decrypts sources with crypto-js where WebCrypto is missing", async () => {
   assert.equal(streams[0].url, "https://cdn.example/anime/tv/master.m3u8");
   assert.equal(streams[0].quality, "1080p");
 });
+
+// A TMDB season-0 special is its own MAL entry, while the parent show's MAL id
+// would return episode 1 of the series. Resolve the special and play it.
+test("plays a TMDB season-0 special through its own MAL entry", async () => {
+  const mock = mockFetch([
+    { match: "themoviedb_id=209077", response: () => json({ mappings: { anilist_id: 154116 } }) },
+    {
+      match: "graphql.anilist.co",
+      response: () =>
+        json({
+          data: {
+            Media: {
+              relations: {
+                edges: [
+                  { relationType: "SEQUEL", node: { id: 179930, format: "SPECIAL", episodes: 1, startDate: { year: 2025, month: 12, day: 26 } } }
+                ]
+              }
+            }
+          }
+        })
+    },
+    { match: "arm.haglund.dev", response: () => json({ myanimelist: 59435 }) },
+    { match: "/stream/mal/59435/1/sub", response: () => page(171665) },
+    { match: "/stream/getSources", response: () => sources("https://cdn.example/anime/winter/master.m3u8") },
+    { match: "master.m3u8", response: () => new Response(master, { status: 200 }) }
+  ]);
+
+  try {
+    const streams = await getStreams(209077, "tv", 0, 1);
+    assert.equal(streams.length, 1);
+    assert.equal(streams[0].quality, "1080p");
+    assert.ok(mock.calls.some((call) => call.url.includes("/stream/mal/59435/1/sub")));
+    assert.ok(!mock.calls.some((call) => call.url.includes("/stream/mal/52741/")));
+  } finally {
+    mock.restore();
+  }
+});
+
+test("a season-0 special with no matching anime entry stays empty", async () => {
+  const mock = mockFetch([
+    { match: "themoviedb_id=209077", response: () => json({ mappings: {} }) }
+  ]);
+
+  try {
+    assert.deepEqual(await getStreams(209077, "tv", 0, 1), []);
+    assert.ok(!mock.calls.some((call) => call.url.includes("/stream/mal/")));
+  } finally {
+    mock.restore();
+  }
+});

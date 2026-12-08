@@ -432,3 +432,88 @@ test("works without the player resolving a master playlist", async () => {
     mock.restore();
   }
 });
+
+// TMDB keeps a special in the parent show's season 0, but AniList gives the
+// special its own entry. The provider must resolve that entry; the parent's
+// anime id would play episode 1 of the main show instead.
+test("maps a TMDB season-0 special to its own AniList entry", async () => {
+  const mock = mockFetch([
+    { match: "themoviedb_id=209077", response: () => json({ mappings: { anilist_id: 154116 } }) },
+    {
+      match: "graphql.anilist.co",
+      response: () =>
+        json({
+          data: {
+            Media: {
+              relations: {
+                edges: [
+                  {
+                    relationType: "SEQUEL",
+                    node: { id: 179930, format: "SPECIAL", episodes: 1, startDate: { year: 2025, month: 12, day: 26 } }
+                  }
+                ]
+              }
+            }
+          }
+        })
+    },
+    { match: "/anime/179930/1/sub", response: () => page(payload([{ url: ANIME_URL, type: "hls", quality: "1080p" }])) },
+    { match: "hikari.streamrip.fun", response: () => master(1080) }
+  ]);
+
+  try {
+    const streams = await getStreams(209077, "anime", 0, 1);
+    assert.equal(streams.length, 1);
+    assert.equal(streams[0].language, "Japanese");
+    assert.ok(mock.calls.some((call) => call.url.includes("/anime/179930/1/sub")));
+    assert.ok(!mock.calls.some((call) => call.url.includes("/anime/154116/")));
+    assert.ok(!mock.calls.some((call) => call.url.includes("/tv/209077")));
+  } finally {
+    mock.restore();
+  }
+});
+
+test("a season-0 special with no anime entry returns nothing, not episode 1", async () => {
+  const mock = mockFetch([{ match: "themoviedb_id=209077", response: () => json({ mappings: {} }) }]);
+
+  try {
+    assert.deepEqual(await getStreams(209077, "tv", 0, 1), []);
+    assert.ok(!mock.calls.some((call) => call.url.includes("/tv/209077")));
+  } finally {
+    mock.restore();
+  }
+});
+
+test("pairs a season-0 special among several by air date", async () => {
+  const mock = mockFetch([
+    { match: "themoviedb_id=209077", response: () => json({ mappings: { anilist_id: 154116 } }) },
+    {
+      match: "graphql.anilist.co",
+      response: () =>
+        json({
+          data: {
+            Media: {
+              relations: {
+                edges: [
+                  { node: { id: 1111, format: "OVA", episodes: 2, startDate: { year: 2024, month: 1, day: 1 } } },
+                  { node: { id: 179930, format: "SPECIAL", episodes: 1, startDate: { year: 2025, month: 12, day: 26 } } }
+                ]
+              }
+            }
+          }
+        })
+    },
+    { match: "/season/0/episode/1", response: () => json({ air_date: "2025-12-26" }) },
+    { match: "/anime/179930/1/sub", response: () => page(payload([{ url: ANIME_URL, type: "hls", quality: "1080p" }])) },
+    { match: "hikari.streamrip.fun", response: () => master(1080) }
+  ]);
+
+  try {
+    const streams = await getStreams(209077, "anime", 0, 1);
+    assert.equal(streams.length, 1);
+    assert.ok(mock.calls.some((call) => call.url.includes("/anime/179930/1/sub")));
+    assert.ok(!mock.calls.some((call) => call.url.includes("/anime/1111/")));
+  } finally {
+    mock.restore();
+  }
+});

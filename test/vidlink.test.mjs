@@ -625,3 +625,30 @@ test("resolves a TVDB id through ani.zip when TMDB find misses", async () => {
     mock.restore();
   }
 });
+
+// VidLink's API answers null for season 0, so a special must stay empty rather
+// than fall through to episode 1 of the main show.
+test("leaves a TMDB season-0 special empty", async () => {
+  const mock = mockFetch([enc]);
+
+  try {
+    assert.deepEqual(await getStreams(209077, "tv", 0, 1), []);
+    assert.ok(!mock.calls.some((call) => call.url.includes("/tv/")));
+  } finally {
+    mock.restore();
+  }
+});
+
+test("leaves an anime id that maps to a TMDB special empty", async () => {
+  const mock = mockFetch([
+    { match: "arm.haglund.dev", response: () => json({ themoviedb: 209077, "themoviedb-season": 0 }) },
+    enc
+  ]);
+
+  try {
+    assert.deepEqual(await getStreams("anilist:179930:1", "anime", null, 1), []);
+    assert.ok(!mock.calls.some((call) => call.url.includes("/tv/")));
+  } finally {
+    mock.restore();
+  }
+});

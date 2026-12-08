@@ -6933,8 +6933,8 @@ var CryptoJS = (function () { var module = { exports: {} }; var exports = module
           .then(function (b) {
             var tmdb = b && b.themoviedb != null ? String(b.themoviedb).split(",")[0].trim() : "";
             if (!/^\d+$/.test(tmdb)) return null;
-            var season = b && b["themoviedb-season"] != null ? parseInt(b["themoviedb-season"], 10) : 0;
-            return { tmdb: tmdb, season: season > 0 ? season : 1 };
+            var entrySeason = b && b["themoviedb-season"] != null ? parseInt(b["themoviedb-season"], 10) : null;
+            return { tmdb: tmdb, season: entrySeason > 0 ? entrySeason : 1, special: entrySeason === 0 };
           })
           .catch(function () { return null; })
       : Promise.resolve(null);
@@ -6948,7 +6948,7 @@ var CryptoJS = (function () { var module = { exports: {} }; var exports = module
         .then(function (body) {
           var m = body && body.mappings;
           var tmdb = m && m.themoviedb_id != null ? String(m.themoviedb_id) : "";
-          return /^\d+$/.test(tmdb) ? { tmdb: tmdb, season: 1 } : null;
+          return /^\d+$/.test(tmdb) ? { tmdb: tmdb, season: 1, special: false } : null;
         })
         .catch(function () { return null; });
     });
@@ -7426,9 +7426,9 @@ var CryptoJS = (function () { var module = { exports: {} }; var exports = module
   // episodes within themselves, so this is the offset to an absolute episode.
   function armSeason(rawId) {
     var m = /^([a-z-]+):(\d+)(?::\d+)*$/i.exec(String(rawId == null ? "" : rawId).trim());
-    if (!m) return Promise.resolve(1);
+    if (!m) return Promise.resolve({ season: 1, special: false });
     return animeMapping(m[1].toLowerCase(), m[2]).then(function (mapped) {
-      return mapped && mapped.season ? mapped.season : 1;
+      return { season: mapped && mapped.season ? mapped.season : 1, special: !!(mapped && mapped.special) };
     });
   }
 
@@ -7518,7 +7518,12 @@ var CryptoJS = (function () { var module = { exports: {} }; var exports = module
 
         var seasons = tmdbSeasons(meta);
         var rawEpisode = episodeFromVideoId(rawId);
-        return armSeason(rawId).then(function (entrySeason) {
+        return armSeason(rawId).then(function (armInfo) {
+          // MovieBox keys episodes by the show's own season list, and its
+          // specials are not exposed there. Returning nothing beats handing
+          // back episode 1 of the main show.
+          if (armInfo.special) return [];
+          var entrySeason = armInfo.season;
           // Nuvio TV sends absolute anime episodes with season=null after
           // resolving tracker ids to TMDB. Preserve that number as absolute.
           var absolute = rawEpisode > 0
@@ -7598,6 +7603,12 @@ var CryptoJS = (function () { var module = { exports: {} }; var exports = module
     // (or the video id) carries an episode number, and a film otherwise.
     var hasEpisode = hasEpisodeNumber || episodeFromVideoId(idText) > 0;
     var isTv = mediaType === "tv" || mediaType === "series" || (mediaType === "anime" && hasEpisode);
+    // MovieBox's episode index is the show's season list; season 0 is not
+    // addressable and falls back to episode 1, so specials are left empty.
+    if (hasSeason && Number(season) === 0) {
+      console.log("[MovieBox Provider] specials are not carried by MovieBox");
+      return Promise.resolve([]);
+    }
     var parsedTitleInfo = null;
     var probedCandidates = [];
 

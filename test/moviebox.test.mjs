@@ -694,3 +694,21 @@ test("resolves an IMDb id through ani.zip when TMDB find misses", async () => {
     globalThis.fetch = original;
   }
 });
+
+// MovieBox only indexes a show's real seasons, so season 0 would fall back to
+// episode 1 of the main show. A special must return nothing instead.
+test("leaves a season-0 special empty without scraping", async () => {
+  const original = globalThis.fetch;
+  const calls = [];
+  globalThis.fetch = async (url) => {
+    calls.push(String(url));
+    return new Response("{}", { status: 200, headers: { "content-type": "application/json" } });
+  };
+  try {
+    const { getStreams } = require("../providers/moviebox.js");
+    assert.deepEqual(await getStreams(209077, "tv", 0, 1), []);
+    assert.equal(calls.length, 0);
+  } finally {
+    globalThis.fetch = original;
+  }
+});
