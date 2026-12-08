@@ -61,7 +61,8 @@ const LONG_SIGN_TOKENS = [...SIGN_TOKENS].filter((token) => token.length >= 5);
 
 function styleTokens(name) {
   return String(name || "")
-    // "UUSigns Only 0" -> "UU Signs Only 0"
+    // "SignBottom" -> "Sign Bottom", "UUSigns" -> "UU Signs"
+    .replace(/([a-z])([A-Z])/g, "$1 $2")
     .replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2")
     .toLowerCase()
     .split(/[^a-z0-9]+/)
@@ -183,17 +184,41 @@ export function normalizeAss(text, geometry = GEOMETRY) {
         styleFormat = fieldsOf(raw, "Format:");
       } else if (/^Style:/i.test(raw)) {
         const fields = fieldsOf(raw, "Style:");
-        if (!isDialogueStyle(fields[0])) continue;
-        const apply = (name, value) => {
-          if (value === null || value === undefined) return;
-          const at = styleIndex(styleFormat, name);
-          if (at >= 0 && at < fields.length) fields[at] = String(value);
-        };
-        apply("Fontsize", fontPx);
-        apply("Alignment", "2");
-        apply("MarginV", marginPx);
-        Object.keys(DIALOGUE_STYLE).forEach((name) => apply(name, DIALOGUE_STYLE[name]));
-        lines[i] = "Style: " + fields.join(",");
+        if (isDialogueStyle(fields[0])) {
+          const apply = (name, value) => {
+            if (value === null || value === undefined) return;
+            const at = styleIndex(styleFormat, name);
+            if (at >= 0 && at < fields.length) fields[at] = String(value);
+          };
+          apply("Fontsize", fontPx);
+          apply("Alignment", "2");
+          apply("MarginV", marginPx);
+          Object.keys(DIALOGUE_STYLE).forEach((name) => apply(name, DIALOGUE_STYLE[name]));
+          lines[i] = "Style: " + fields.join(",");
+        } else {
+          // Sign / OP / ED style: keep its look, but never let it sit at the
+          // bottom where the English dialogue lives. Flip bottom alignment to
+          // top (same horizontal position) so Japanese on-screen text never
+          // covers the English translation.
+          let flipped = false;
+          const alignAt = styleIndex(styleFormat, "Alignment");
+          if (alignAt >= 0 && alignAt < fields.length) {
+            const align = Number(fields[alignAt]);
+            if (align === 1) { fields[alignAt] = "7"; flipped = true; }   // bottom-left  -> top-left
+            else if (align === 2) { fields[alignAt] = "8"; flipped = true; } // bottom-center -> top-center
+            else if (align === 3) { fields[alignAt] = "9"; flipped = true; } // bottom-right -> top-right
+          }
+          // A sign flipped from bottom to top keeps its old margin, which was
+          // measured from the bottom edge. Push it off the top edge instead.
+          if (flipped) {
+            const marginVAt = styleIndex(styleFormat, "MarginV");
+            if (marginVAt >= 0 && marginVAt < fields.length) {
+              const mv = Number(fields[marginVAt]);
+              if (mv < 40) fields[marginVAt] = "40";
+            }
+          }
+          lines[i] = "Style: " + fields.join(",");
+        }
       }
       continue;
     }

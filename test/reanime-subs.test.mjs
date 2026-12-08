@@ -389,6 +389,37 @@ test("normalizes dialogue to a fixed size and bottom position, leaving signs alo
   assert.ok(edLine.includes("\\pos(480,200)"), "ED line keeps its own position");
 });
 
+test("bottom-aligned sign styles are flipped to top so they never cover dialogue", () => {
+  // A release that ships a sign style pinned to the bottom edge would overlap
+  // the bottom-anchored English dialogue. Flip it to top instead.
+  const file = [
+    "[Script Info]",
+    "PlayResY: 1080",
+    "[V4+ Styles]",
+    "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
+    // bottom-center sign: flip to top-center, push margin off top edge
+    "Style: SignBottom,Arial,24,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,-1,0,0,0,100,100,0,0,1,2,0,2,20,20,1,1",
+    // bottom-left sign: flip to top-left
+    "Style: SignLeft,Arial,24,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,-1,0,0,0,100,100,0,0,1,10,0,1,15,15,1,1",
+    // already top-aligned sign: left alone
+    "Style: SignTop,Arial,24,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,-1,0,0,0,100,100,0,0,1,2,0,8,0,8,1,1",
+    "[Events]",
+    "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
+    "Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,60,,Hello there"
+  ].join("\n");
+
+  const out = normalizeAss(file);
+  const bottom = out.split("\n").find((l) => l.startsWith("Style: SignBottom,"));
+  const left = out.split("\n").find((l) => l.startsWith("Style: SignLeft,"));
+  const top = out.split("\n").find((l) => l.startsWith("Style: SignTop,"));
+  // Bottom alignments (1=bottom-left, 2=bottom-center) flipped to top (7=top-left, 8=top-center).
+  assert.ok(bottom.includes(",0,8,"), "bottom-center sign flipped to top-center: " + bottom);
+  assert.ok(left.includes(",0,7,"), "bottom-left sign flipped to top-left: " + left);
+  assert.ok(top.includes(",0,8,"), "already-top sign left alone: " + top);
+  // Flipped signs get their margin pushed off the top edge.
+  assert.ok(/,40,1$/.test(bottom), "flipped sign margin moved off top edge: " + bottom);
+});
+
 test("per-line event margins cannot push dialogue off-grid", () => {
   // A release that ships dialogue with MarginV=0 (glued to bottom edge) or
   // MarginL=500 (shoved right) must still render at the fixed position.
