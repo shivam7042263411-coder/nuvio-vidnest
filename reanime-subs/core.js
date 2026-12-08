@@ -71,7 +71,7 @@ const SUB_TIMEOUT_MS = 15000;
 // known subtitle hosts: an open proxy would let anyone route arbitrary traffic
 // through the Worker. Add a provider's host here (subdomains are covered) and
 // redeploy — no other change is needed, /sub/ normalizes any of them.
-const SUBTITLE_HOSTS = ["subtites4you.com", "lostdreamland.cc"];
+const SUBTITLE_HOSTS = ["subtites4you.com", "lostdreamland.cc", "subtitlecat.com"];
 
 function allowedSubHost(hostname) {
   const host = String(hostname || "").toLowerCase();
@@ -356,10 +356,10 @@ export function isEnglish(label) {
   return /^english\b/i.test(String(label || "").trim());
 }
 
-// Signs/songs/forced/honorific tracks only cover OP/ED and on-screen text. A
+// Signs/songs/forced/honorifics tracks only cover OP/ED and on-screen text. A
 // player that picks one looks mistimed: no dialogue, text at odd moments. Full
 // dialogue tracks carry the whole episode.
-const PARTIAL_TRACK = /\b(forced|signs?|songs?|honorific|karaoke|lyrics?)\b/i;
+const PARTIAL_TRACK = /\b(forced|signs?|songs?|honorifics?|karaoke|lyrics?)\b/i;
 
 export function isFullTrack(track) {
   return !PARTIAL_TRACK.test(String((track && track.language) || ""));
@@ -390,6 +390,11 @@ const SUBDL_MAX_TRACKS = 3;
 const SUBDL_CACHE_SECONDS = 86400;
 // A 15 MB .ass exists; refuse anything absurd rather than inflate it.
 const SUBDL_MAX_BYTES = 30 * 1024 * 1024;
+
+// SubtitleCat: free public subtitle mirror, no API key. Search by title, open
+// the matching release page, take its English .srt. Served through /sub/ which
+// converts SRT to ASS and applies the fixed style.
+const SUBTITLECAT_SEARCH = "https://www.subtitlecat.com/index.php?search=";
 
 function subdlKey(env) {
   return (env && env.SUBDL_API_KEY) || "";
@@ -459,6 +464,53 @@ async function subdlTracks(titles, mediaType, season, episode, env) {
   }
 
   return tracks.slice(0, SUBDL_MAX_TRACKS);
+}
+
+// SubtitleCat: parse a search page's release rows into {href, label}.
+function subtitlecatRows(html) {
+  const rows = [];
+  for (const m of String(html || "").matchAll(/<tr[^>]*>([\s\S]*?)<\/tr>/gi)) {
+    const body = m[1];
+    const href = (/href="(subs\/[^"]+\.html)"/i.exec(body) || [])[1];
+    if (!href) continue;
+    const label = body.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+    rows.push({ href, label });
+  }
+  return rows;
+}
+
+// SubtitleCat tracks for one episode. Returns at most one English .srt, served
+// through /sub/ so it is converted to ASS and restyled like everything else.
+async function subtitlecatTracks(titles, mediaType, season, episode) {
+  const title = titles.length ? titles[0] : "";
+  if (!title) return [];
+  const seasonEp =
+    mediaType !== "movie" && season && episode ? " S" + String(season).padStart(2, "0") + "E" + String(episode).padStart(2, "0") : "";
+  const wanted = mediaType !== "movie" && season && episode ? new RegExp("S0*" + season + "E0*" + episode, "i") : null;
+  // Try "<title> S0xE0y" first, then the bare title. A row is only taken when it
+  // actually names the requested season/episode: a wrongly-timed track is worse
+  // than no track, so never fall back to the first search result.
+  for (const query of [title + seasonEp, title]) {
+    try {
+      const html = await request(SUBTITLECAT_SEARCH + encodeURIComponent(query));
+      const rows = wanted ? subtitlecatRows(html).filter((row) => wanted.test(row.href + " " + row.label)) : subtitlecatRows(html);
+      const row = rows[0];
+      if (!row) continue;
+      const page = await request("https://www.subtitlecat.com/" + row.href);
+      const en = [...String(page).matchAll(/href="([^"]+-en\.srt)"/gi)].map((m) => m[1]);
+      if (!en.length) continue;
+      const release = row.href.split("/").pop().replace(/\.html$/, "");
+      return [
+        {
+          id: "subtitlecat-" + shortHash(en[0]),
+          label: "English (" + release.slice(0, 70) + ")",
+          ext: ".srt",
+          url: "https://www.subtitlecat.com" + en[0]
+        }
+      ];
+    } catch (e) {}
+  }
+  return [];
 }
 
 // Minimal ZIP reader: first .ass/.ssa entry, stored or deflated.
@@ -587,8 +639,10 @@ async function reanimeTracks(anilistId, malId, episode) {
     }
   }
 
-  // Keep full dialogue tracks. If a title only ships signs/forced tracks, fall
-  // back to them rather than returning nothing.
+  // Keep full dialogue tracks only: English full-dialogue .ass/.ssa, never
+  // signs/forced/honorifics. Some specials ship only .srt — convert the default
+  // English full-dialogue one instead of returning nothing. If there is neither,
+  // return nothing rather than a signs track that reads as "out of sync".
   const full = english.filter(isFullTrack);
   const ass = full.filter(isAss);
   let chosen = ass;
@@ -597,7 +651,6 @@ async function reanimeTracks(anilistId, malId, episode) {
     // dubtitles read the dub script against a sub stream, so skip them.
     const srt = full.filter((track) => isSrt(track) && !/dubtitle/i.test(track.language));
     if (srt.length) chosen = [srt.find((track) => track.isDefault) || srt[0]];
-    else chosen = english.filter(isAss);
   }
   // Reanime flags the canonical full track default:true; put it first so the
   // player's auto-pick is the one that lines up.
@@ -631,18 +684,18 @@ export async function getSubtitles(mediaType, rawId, origin = "", env = {}) {
   const anilistId = resolved.anilist;
   const malId = resolved.mal || mapping.mal;
 
-  // Reanime is the only source for now; the label below keeps room for more.
-  // Sources are independent: a keyed one that is missing or broken must never
-  // take the others down with it.
+  // Sources are independent: a keyed or broken one must never take the others
+  // down with it. Reanime tracks come first; SubDL and SubtitleCat follow.
   const titles = resolved.titles && resolved.titles.length
     ? resolved.titles
     : mapping.titles && mapping.titles.length
       ? mapping.titles
       : subdlKey(env) ? await aniZipTitles(anilistId).catch(() => []) : [];
 
-  const [reanime, subdl] = await Promise.all([
+  const [reanime, subdl, subtitlecat] = await Promise.all([
     reanimeTracks(anilistId, malId, episode).catch(() => []),
-    subdlTracks(titles, mediaType, season, episode, env).catch(() => [])
+    subdlTracks(titles, mediaType, season, episode, env).catch(() => []),
+    subtitlecatTracks(titles, mediaType, season, episode).catch(() => [])
   ]);
 
   const out = reanime.map((track) => {
@@ -665,6 +718,17 @@ export async function getSubtitles(mediaType, rawId, origin = "", env = {}) {
       url: origin + "/subdl/" + track.id + track.ext,
       lang: "en",
       label: "SubDL · " + track.label
+    });
+  }
+
+  // SubtitleCat: public mirror, served through /sub/ which converts its .srt
+  // to ASS and applies the fixed style. Shown after SubDL.
+  for (const track of subtitlecat) {
+    out.push({
+      id: track.id,
+      url: origin ? origin + "/sub/" + encodeURIComponent(track.url) + ".ass" : track.url,
+      lang: "en",
+      label: "SubtitleCat · " + track.label
     });
   }
   return out;
@@ -844,14 +908,25 @@ async function subtitleResponse(url) {
     const shift = Number(url.searchParams.get("shift")) || 0;
     const asked = Number(url.searchParams.get("rate"));
     const rate = asked > 0 && asked !== Infinity ? asked : 1;
+    // The normalized+styled body (with the embedded font) is expensive to
+    // recompute on every replay: cache it at the edge for 24 h, keyed by the
+    // upstream plus any retiming, exactly like /subdl/.
+    const cache = edgeCache();
+    const cacheKey = "https://sub-cache.internal/" + encodeURIComponent(upstream) + "?shift=" + shift + "&rate=" + rate;
+    if (cache) {
+      const hit = await cache.match(cacheKey).catch(() => null);
+      if (hit) return hit;
+    }
     const text = await reanimeSubtitle(target);
-    return new Response(embedAssFont(normalizeAss(retimeAss(text, shift, rate))), {
+    const served = new Response(embedAssFont(normalizeAss(retimeAss(text, shift, rate))), {
       headers: {
         "Content-Type": "text/plain; charset=utf-8",
         "Access-Control-Allow-Origin": "*",
         "Cache-Control": "public, max-age=86400"
       }
     });
+    if (cache) await cache.put(cacheKey, served.clone()).catch(() => {});
+    return served;
   } catch (e) {
     return new Response("", { status: 502 });
   }
@@ -875,12 +950,24 @@ const HLS_HEADERS = {
   "Cache-Control": "no-store"
 };
 
-// The parse URL wraps the real flixcloud url in `?url=`. A relative URI in its
-// playlist (only ever `key.bin`) belongs to that url's directory, not enc-dec.app.
+// The plugin only ever relays flixcloud variant playlists, fetched either via
+// its enc-dec.app parse service or directly. Anything else would make
+// /hls/pl an open proxy, so reject every other host.
+function allowedHlsHost(hostname) {
+  const host = String(hostname || "").toLowerCase();
+  return (
+    host === "enc-dec.app" ||
+    host.endsWith(".enc-dec.app") ||
+    host === "flixcloud.cc" ||
+    host.endsWith(".flixcloud.cc")
+  );
+}
+
+// The parse URL wraps the real flixcloud url in `?url=`. A variant URL passed
+// directly (no `?url=`) is used as-is.
 function flixUrl(parseUrl) {
   const inner = new URL(parseUrl).searchParams.get("url");
-  if (!inner) throw new Error("parse url has no url parameter");
-  return inner;
+  return inner || parseUrl;
 }
 
 function resolvePlaylist(text, base) {
@@ -899,6 +986,7 @@ async function hlsPlaylist(url) {
   try {
     const parseUrl = url.searchParams.get("u");
     if (!parseUrl) return new Response("", { status: 400 });
+    if (!allowedHlsHost(new URL(parseUrl).hostname)) return new Response("", { status: 400 });
     const base = flixUrl(parseUrl);
     const text = await request(parseUrl, { headers: { "User-Agent": UA } });
     if (!text.startsWith("#EXTM3U")) throw new Error("playlist not plain");
@@ -932,7 +1020,12 @@ export async function handleRequest(request, env = {}) {
     if (url.pathname === "/hls/pl") return hlsPlaylist(url);
     if (url.pathname === "/manifest.json") return json(MANIFEST);
     if (url.pathname === "/" || url.pathname === "/health") {
-      return json({ ok: true, addon: MANIFEST.name });
+      return json({
+        ok: true,
+        addon: MANIFEST.name,
+        version: MANIFEST.version,
+        sources: { reanime: true, subdl: !!subdlKey(env), subtitlecat: true }
+      });
     }
     if (url.pathname.startsWith("/sub/")) return subtitleResponse(url);
     if (url.pathname.startsWith("/subdl/")) return subdlResponse(url, env);
