@@ -132,6 +132,25 @@ async function tmdbJson(path) {
   return null;
 }
 
+// TMDB keeps Chinese anime (donghua) under original_language "zh". Return true
+// so the provider offers its English dub instead of forcing Japanese audio.
+// Any lookup failure falls back to false (Japanese anime behaviour).
+async function tmdbIsChinese(tmdbId, mediaType) {
+  if (!isPositiveInt(tmdbId)) return false;
+  var path = "/3/tv/";
+  if (mediaType !== "tv" && mediaType !== "series" && mediaType !== "show" && mediaType !== "other") {
+    path = "/3/movie/";
+  }
+  // Anime with an episode is a TV series on TMDB.
+  if (mediaType === "anime") path = "/3/tv/";
+  try {
+    var info = await tmdbJson(path + encodeURIComponent(tmdbId));
+    return info && info.original_language === "zh";
+  } catch (e) {
+    return false;
+  }
+}
+
 async function tmdbFind(externalSource, value) {
   var body = await tmdbJson("/3/find/" + encodeURIComponent(value) + "?external_source=" + externalSource);
   // Both arrays are always present and an empty one is truthy, so concatenate
@@ -327,10 +346,14 @@ function heightOf(master) {
 }
 
 // Vidly keeps every audio track inside one HLS master, so the source list can
-// only name the English/Hindi tracks it actually carries. The app's
-// "Preferred audio language" setting then picks between them.
-function streamLanguage(master, isAnime) {
-  if (isAnime) return "Japanese";
+// only name the tracks it actually carries. The app's "Preferred audio
+// language" setting then picks between them.
+//
+// Japanese anime keeps its original Japanese audio. A Chinese anime (donghua,
+// e.g. Lord of the Mysteries) is treated like a show: its English dub is
+// offered alongside English subtitles.
+function streamLanguage(master, isAnime, isChinese) {
+  if (isAnime && !isChinese) return "Japanese";
   var tags = [];
   var re = /#EXT-X-MEDIA:TYPE=AUDIO[^\n]*/gi;
   var match;
@@ -393,7 +416,7 @@ function subtitlesOf(stream) {
   return out;
 }
 
-async function streamsOf(payload, isAnime) {
+async function streamsOf(payload, isAnime, isChinese) {
   var entries = (payload && payload.streams) || [];
   var out = [];
   var seen = {};
@@ -409,7 +432,7 @@ async function streamsOf(payload, isAnime) {
       title: "Vidly • " + label + " • HLS",
       url: String(entry.url),
       quality: label,
-      language: streamLanguage(master, isAnime),
+      language: streamLanguage(master, isAnime, isChinese),
       type: "hls",
       provider: "Vidly",
       headers: STREAM_HEADERS,
@@ -419,14 +442,14 @@ async function streamsOf(payload, isAnime) {
   return out;
 }
 
-async function pageStreams(path, isAnime) {
+async function pageStreams(path, isAnime, isChinese) {
   // A missing page or an unreadable payload must not abort the caller: an
   // anime route failure still has the TMDB fallback to try.
   try {
     var html = await request(VIDLY_ORIGIN + path, PAGE_HEADERS);
     var sealed = sealedPayload(html);
     if (!sealed) return [];
-    var streams = await streamsOf(unseal(sealed), isAnime);
+    var streams = await streamsOf(unseal(sealed), isAnime, isChinese);
     log(path + " -> " + streams.length + " source(s)");
     return streams;
   } catch (e) {
@@ -525,12 +548,16 @@ async function getStreams(rawId, mediaType, season, episode) {
 
     var tmdbId = await resolveTmdbId(rawId);
 
+    // A Chinese anime (donghua) is treated like a show: its English dub is
+    // offered alongside English subtitles. Japanese anime stays Japanese.
+    var isChinese = isAnime && isPositiveInt(tmdbId) && await tmdbIsChinese(tmdbId, type);
+
     // Season 0 is a special, not a season. Vidly's show endpoint falls back to
     // episode 1 for it, so a special only ever comes from its own anime entry.
     if (isPositiveInt(season) && Number(season) === 0 && (isTv || isAnime || rawEpisode > 0)) {
       var special = await seasonZeroSpecial(tmdbId, episode || rawEpisode);
       if (special) {
-        var specialStreams = await pageStreams("/anime/" + special.id + "/" + special.episode + "/sub", true);
+        var specialStreams = await pageStreams("/anime/" + special.id + "/" + special.episode + "/sub", true, isChinese);
         if (specialStreams.length) return specialStreams;
       }
       log("special " + rawId + " S0E" + (episode || rawEpisode) + " -> no stream");
@@ -545,7 +572,7 @@ async function getStreams(rawId, mediaType, season, episode) {
         var animePath = target.id
           ? "/anime/" + target.id + "/" + number + "/sub"
           : "/anime/mal/" + target.mal + "/" + number + "/sub";
-        var anime = await pageStreams(animePath, true);
+        var anime = await pageStreams(animePath, true, isChinese);
         if (anime.length) return anime;
         log("anime " + rawId + " ep" + number + " -> no stream");
       }
@@ -562,7 +589,7 @@ async function getStreams(rawId, mediaType, season, episode) {
     if (isTv || rawEpisode > 0 || (isAnime && hasEpisode)) {
       var tvSeason = isPositiveInt(season) && Number(season) > 0 ? Number(season) : 1;
       var tvEpisode = hasEpisode ? Number(episode) : 1;
-      var tv = await pageStreams("/tv/" + tmdbId + "/" + tvSeason + "/" + tvEpisode, false);
+      var tv = await pageStreams("/tv/" + tmdbId + "/" + tvSeason + "/" + tvEpisode, false, false);
       if (tv.length) return tv;
       log("tv " + tmdbId + " S" + tvSeason + "E" + tvEpisode + " -> no stream");
       return [];

@@ -173,6 +173,23 @@ async function tmdbIdOf(rawId) {
   }
 }
 
+// TMDB keeps Chinese anime (donghua) under original_language "zh": MegaPlay
+// offers its English dub instead of forcing Japanese audio. Any lookup failure
+// falls back to false.
+async function tmdbIsChinese(tmdbId, mediaType) {
+  if (!isPositiveInt(tmdbId)) return false;
+  var path = mediaType === "tv" || mediaType === "series" || mediaType === "show" || mediaType === "other"
+    ? "/3/tv/"
+    : "/3/movie/";
+  if (mediaType === "anime") path = "/3/tv/";
+  try {
+    var info = await tmdbJson(path + encodeURIComponent(tmdbId));
+    return info && info.original_language === "zh";
+  } catch (e) {
+    return false;
+  }
+}
+
 function pad2(value) {
   return value == null || value === "" ? "" : (value < 10 ? "0" : "") + value;
 }
@@ -437,6 +454,13 @@ async function getStreams(rawId, mediaType, season, episode) {
       }
     }
 
+    // A Chinese anime (donghua) gets its English dub instead of Japanese.
+    var isChinese = false;
+    if (mediaType === "anime") {
+      var tmdb = await tmdbIdOf(rawId);
+      if (isPositiveInt(tmdb)) isChinese = await tmdbIsChinese(tmdb, mediaType);
+    }
+
     var episodeNumber = specialEpisode || episodeFromVideoId(rawId);
     if (!episodeNumber && isPositiveInt(episode) && Number(episode) > 0) episodeNumber = Number(episode);
     if (!episodeNumber) episodeNumber = 1;
@@ -479,7 +503,7 @@ async function getStreams(rawId, mediaType, season, episode) {
       title: "MegaPlay • " + label + " • HLS",
       url: playable,
       quality: label,
-      language: "Japanese",
+      language: isChinese ? "English" : "Japanese",
       type: "hls",
       provider: "MegaPlay",
       headers: STREAM_HEADERS,

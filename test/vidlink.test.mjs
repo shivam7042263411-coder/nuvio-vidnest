@@ -346,13 +346,47 @@ test("uses an absolute anime episode when Nuvio passes season=null", async () =>
 test("does not fetch TMDB seasons when the app passed the position", async () => {
   const mock = mockFetch([
     enc,
+    // Naruto is Japanese, so the TMDB language lookup keeps it "Original".
+    { match: "/3/tv/46260", response: () => json({ original_language: "ja" }) },
     { match: "/tv/HASH123/1/1", response: () => json(payload({ 1080: quality("https://cdn/ep.mp4") })) }
   ]);
 
   try {
     const streams = await getStreams(46260, "anime", 1, 1);
     assert.equal(streams.length, 1);
-    assert.ok(!mock.calls.some((call) => call.url.includes("/3/tv/")));
+    assert.ok(mock.calls.some((call) => call.url.includes("/3/tv/46260")));
+    assert.ok(!mock.calls.some((call) => call.url.includes("/3/tv/46260/season")));
+  } finally {
+    mock.restore();
+  }
+});
+
+// Lord of the Mysteries is a Chinese anime (donghua): TMDB original_language
+// is "zh", so VidLink labels its audio "English" (the dub) and keeps English
+// subtitles instead of the generic "Original".
+test("labels a Chinese anime as English with English subtitles", async () => {
+  const mock = mockFetch([
+    enc,
+    { match: "/3/tv/232230", response: () => json({ original_language: "zh" }) },
+    {
+      match: "/tv/HASH123/1/1",
+      response: () =>
+        json(
+          payload(
+            { 1080: quality("https://cdn/1080.mp4") },
+            [{ url: "https://cdn/en.srt", language: "English" }]
+          )
+        )
+    }
+  ]);
+
+  try {
+    const streams = await getStreams(232230, "anime", 1, 1);
+    assert.equal(streams.length, 1);
+    const [stream] = streams;
+    assert.equal(stream.language, "English");
+    assert.deepEqual(stream.subtitles.map((s) => s.language), ["en"]);
+    assert.ok(mock.calls.some((call) => call.url.includes("/3/tv/232230")));
   } finally {
     mock.restore();
   }

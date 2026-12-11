@@ -167,6 +167,23 @@ async function tmdbJson(path) {
   return null;
 }
 
+// TMDB keeps Chinese anime (donghua) under original_language "zh": offer its
+// English dub instead of the generic "Original" label. Any lookup failure
+// falls back to false.
+async function tmdbIsChinese(tmdbId, mediaType) {
+  if (!isPositiveInt(tmdbId)) return false;
+  var path = mediaType === "tv" || mediaType === "series" || mediaType === "show" || mediaType === "other"
+    ? "/3/tv/"
+    : "/3/movie/";
+  if (mediaType === "anime") path = "/3/tv/";
+  try {
+    var info = await tmdbJson(path + encodeURIComponent(tmdbId));
+    return info && info.original_language === "zh";
+  } catch (e) {
+    return false;
+  }
+}
+
 async function tmdbFind(externalSource, value) {
   var body = await tmdbJson("/3/find/" + encodeURIComponent(value) + "?external_source=" + externalSource);
   // TMDB always returns both arrays, and an empty one is truthy: picking
@@ -343,7 +360,7 @@ function playbackHeaders(source) {
 // One entry per declared quality, keeping 1080p and 4K when the source has
 // them. When it only has SD/HD, the best available quality is used instead:
 // returning nothing made a whole title look like "no sources".
-function selectStreams(stream, subtitles) {
+function selectStreams(stream, subtitles, isChinese) {
   var qualities = stream && stream.qualities ? stream.qualities : null;
   if (!qualities) return [];
 
@@ -379,7 +396,7 @@ function selectStreams(stream, subtitles) {
       url: entry.url,
       quality: entry.label,
       size: entry.size,
-      language: "Original",
+      language: isChinese ? "English" : "Original",
       type: "mp4",
       provider: "VidLink",
       headers: entry.headers,
@@ -412,6 +429,8 @@ async function getStreams(tmdbId, mediaType, season, episode) {
     // A TMDB id loses the catalogue's "anime" tag; the app's media type keeps
     // it, so a TV library (all TMDB ids) still gets the anime rules.
     var isAnime = resolved.anime || mediaType === "anime";
+    // A Chinese anime (donghua) gets its English dub instead of "Original".
+    var isChinese = isAnime && isPositiveInt(id) && await tmdbIsChinese(id, mediaType);
 
     // Nuvio tags anime with the "anime" media type. It is a series when an
     // episode is known (from the app or the video id), and a film otherwise.
@@ -463,7 +482,7 @@ async function getStreams(tmdbId, mediaType, season, episode) {
       var stream = payload && payload.stream;
       if (!stream) continue;
 
-      var streams = selectStreams(stream, subtitlesOf(stream));
+      var streams = selectStreams(stream, subtitlesOf(stream), isChinese);
       if (streams.length) {
         log(kind + " " + id + " S" + position.season + "E" + position.episode + " -> " + streams.length + " source(s)");
         return streams;

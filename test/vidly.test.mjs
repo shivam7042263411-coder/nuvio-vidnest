@@ -222,6 +222,8 @@ test("resolves an imdb id through TMDB find", async () => {
 test("keys a kitsu episode through ARM to the anime route", async () => {
   const mock = mockFetch([
     { match: "arm.haglund.dev", response: () => json({ anilist: 20, myanimelist: 20, themoviedb: 46260 }) },
+    // Naruto is Japanese, so the TMDB language lookup keeps it Japanese.
+    { match: "/3/tv/46260", response: () => json({ original_language: "ja" }) },
     {
       match: "/anime/20/100/sub",
       response: () =>
@@ -254,7 +256,8 @@ test("keys a kitsu episode through ARM to the anime route", async () => {
     assert.ok(stream.subtitles.every((s) => s.url.includes("/v/english") || s.url.includes("/v/hindi")));
     assert.equal(stream.subtitles[0].headers.Referer, "https://vidly.pro/");
     assert.ok(mock.calls.some((call) => call.url.includes("source=kitsu") && call.url.includes("id=11")));
-    assert.ok(!mock.calls.some((call) => call.url.includes("/3/tv/")));
+    assert.ok(mock.calls.some((call) => call.url.includes("/3/tv/46260")));
+    assert.ok(!mock.calls.some((call) => call.url.includes("vidly.pro/tv/")));
   } finally {
     mock.restore();
   }
@@ -439,6 +442,8 @@ test("works without the player resolving a master playlist", async () => {
 test("maps a TMDB season-0 special to its own AniList entry", async () => {
   const mock = mockFetch([
     { match: "themoviedb_id=209077", response: () => json({ mappings: { anilist_id: 154116 } }) },
+    // Undead Unluck is Japanese, so the TMDB language lookup keeps it Japanese.
+    { match: "/3/tv/209077", response: () => json({ original_language: "ja" }) },
     {
       match: "graphql.anilist.co",
       response: () =>
@@ -467,7 +472,8 @@ test("maps a TMDB season-0 special to its own AniList entry", async () => {
     assert.equal(streams[0].language, "Japanese");
     assert.ok(mock.calls.some((call) => call.url.includes("/anime/179930/1/sub")));
     assert.ok(!mock.calls.some((call) => call.url.includes("/anime/154116/")));
-    assert.ok(!mock.calls.some((call) => call.url.includes("/tv/209077")));
+    assert.ok(mock.calls.some((call) => call.url.includes("/3/tv/209077")));
+    assert.ok(!mock.calls.some((call) => call.url.includes("vidly.pro/tv/209077")));
   } finally {
     mock.restore();
   }
@@ -513,6 +519,43 @@ test("pairs a season-0 special among several by air date", async () => {
     assert.equal(streams.length, 1);
     assert.ok(mock.calls.some((call) => call.url.includes("/anime/179930/1/sub")));
     assert.ok(!mock.calls.some((call) => call.url.includes("/anime/1111/")));
+  } finally {
+    mock.restore();
+  }
+});
+
+// Lord of the Mysteries is a Chinese anime (donghua): TMDB original_language
+// is "zh", so Vidly must offer its English dub instead of forcing Japanese,
+// while still serving English subtitles.
+test("offers English dub and English subtitles for a Chinese anime", async () => {
+  const mock = mockFetch([
+    { match: "arm.haglund.dev", response: () => json({ anilist: 88888, myanimelist: 88888, themoviedb: 232230 }) },
+    { match: "/3/tv/232230", response: () => json({ original_language: "zh" }) },
+    {
+      match: "/anime/88888/1/sub",
+      response: () =>
+        page(
+          payload([
+            {
+              url: ANIME_URL,
+              type: "hls",
+              quality: "1080p",
+              subtitles: [{ url: "https://hikari.streamrip.fun/v/english", lang: "english", label: "English" }]
+            }
+          ])
+        )
+    },
+    { match: "hikari.streamrip.fun", response: () => masterWithAudio(1080, ["English", "Chinese"]) }
+  ]);
+
+  try {
+    const streams = await getStreams("kitsu:99999:1", "anime", null, 1);
+    assert.equal(streams.length, 1);
+    const [stream] = streams;
+    assert.equal(stream.language, "English");
+    assert.deepEqual(stream.subtitles.map((s) => s.language), ["en"]);
+    assert.ok(mock.calls.some((call) => call.url.includes("/3/tv/232230")));
+    assert.ok(mock.calls.some((call) => call.url.includes("/anime/88888/1/sub")));
   } finally {
     mock.restore();
   }
