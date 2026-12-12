@@ -104,7 +104,7 @@ test("exposes getStreams", () => {
   assert.equal(typeof getStreams, "function");
 });
 
-test("returns the movie HLS master with Vidly's referer", async () => {
+test("returns the movie HLS stream with Vidly's referer", async () => {
   const mock = mockFetch([
     { match: "/movie/550", response: () => page(payload([{ url: MOVIE_URL, type: "hls", quality: "1080p", subtitles: [] }])) },
     { match: "img.rousav.tech", response: () => master(1080) }
@@ -114,7 +114,9 @@ test("returns the movie HLS master with Vidly's referer", async () => {
     const streams = await getStreams(550, "movie");
     assert.equal(streams.length, 1);
     const [stream] = streams;
-    assert.equal(stream.url, MOVIE_URL);
+    // The muxed master lists one variant, so the provider hands that variant
+    // over: its row quality is then exactly what plays.
+    assert.equal(stream.url, "https://img.rousav.tech/media/84ba08366bab854da1bf/index.m3u8");
     assert.equal(stream.quality, "1080p");
     assert.equal(stream.type, "hls");
     assert.equal(stream.provider, "Vidly");
@@ -165,6 +167,28 @@ test("labels the stream from the master playlist", async () => {
   try {
     const [stream] = await getStreams(550, "movie");
     assert.equal(stream.quality, "4K");
+  } finally {
+    mock.restore();
+  }
+});
+
+// Vidly's muxed masters list the lowest variant first, and a player that keeps
+// the first variant plays 480p under a row that says 1080p. Serve the top
+// variant playlist so the row's quality is the played quality.
+test("serves the top variant when a muxed master lists 480p first", async () => {
+  const muxed =
+    "#EXTM3U\n" +
+    "#EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=854x480\n480/index.m3u8\n" +
+    "#EXT-X-STREAM-INF:BANDWIDTH=8000000,RESOLUTION=1920x1080\n1080/index.m3u8\n";
+  const mock = mockFetch([
+    { match: "/movie/550", response: () => page(payload([{ url: MOVIE_URL, type: "hls", quality: "1080p" }])) },
+    { match: "img.rousav.tech", response: () => new Response(muxed, { status: 200 }) }
+  ]);
+
+  try {
+    const [stream] = await getStreams(550, "movie");
+    assert.equal(stream.quality, "1080p");
+    assert.equal(stream.url, "https://img.rousav.tech/media/84ba08366bab854da1bf/1080/index.m3u8");
   } finally {
     mock.restore();
   }
@@ -249,7 +273,7 @@ test("keys a kitsu episode through ARM to the anime route", async () => {
     const streams = await getStreams("kitsu:11:100", "anime", null, 100);
     assert.equal(streams.length, 1);
     const [stream] = streams;
-    assert.equal(stream.url, ANIME_URL);
+    assert.equal(stream.url, "https://hikari.streamrip.fun/p/index.m3u8");
     assert.equal(stream.quality, "1080p");
     assert.equal(stream.language, "Japanese");
     assert.deepEqual(stream.subtitles.map((s) => s.language), ["en", "hi"]);
@@ -412,7 +436,7 @@ test("works in the Nuvio sandbox, which has no timers or TextDecoder", async () 
   try {
     const streams = await getStreams(550, "movie");
     assert.equal(streams.length, 1);
-    assert.equal(streams[0].url, MOVIE_URL);
+    assert.equal(streams[0].url, "https://img.rousav.tech/media/84ba08366bab854da1bf/index.m3u8");
   } finally {
     globalThis.setTimeout = saved.setTimeout;
     globalThis.setInterval = saved.setInterval;

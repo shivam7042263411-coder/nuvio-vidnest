@@ -348,6 +348,42 @@ function heightOf(master) {
   return best;
 }
 
+function resolveUrl(base, ref) {
+  if (/^https?:\/\//i.test(ref)) return ref;
+  var origin = /^(https?:\/\/[^/]+)/i.exec(String(base || ""));
+  if (!origin) return "";
+  if (ref.charAt(0) === "/") return origin[1] + ref;
+  return String(base).replace(/[?#].*$/, "").replace(/\/[^/]*$/, "/") + ref;
+}
+
+// Some Vidly masters keep audio in the variants and list the lowest one first
+// (480p, then 720p, then 1080p). A player that opens the first variant then
+// plays 480p under a 1080p row. Hand those players the top variant playlist
+// instead. A master with separate audio renditions keeps the master URL, or
+// the audio rendition would be lost.
+function muxedTopVariant(master, masterUrl) {
+  var text = String(master || "");
+  if (!text || /#EXT-X-MEDIA:[^\n]*TYPE=AUDIO/i.test(text)) return "";
+  var lines = text.split(/\r?\n/);
+  var best = 0;
+  var bestIndex = -1;
+  for (var i = 0; i < lines.length; i++) {
+    if (lines[i].indexOf("#EXT-X-STREAM-INF") !== 0) continue;
+    var height = heightOf(lines[i]);
+    if (height > best) {
+      best = height;
+      bestIndex = i;
+    }
+  }
+  if (bestIndex < 0 || best < 1080) return "";
+  for (var j = bestIndex + 1; j < lines.length; j++) {
+    var row = lines[j].trim();
+    if (!row || row.charAt(0) === "#") continue;
+    return resolveUrl(masterUrl, row);
+  }
+  return "";
+}
+
 // Vidly keeps every audio track inside one HLS master, so the source list can
 // only name the tracks it actually carries. The app's "Preferred audio
 // language" setting then picks between them.
@@ -433,10 +469,13 @@ async function streamsOf(payload, isAnime, isChinese, isDub) {
     if (master && master.indexOf("#EXTM3U") === -1) continue;
     var height = heightOf(master);
     var label = height ? qualityLabel(height) : declaredLabel(entry.quality);
+    // A muxed master can list its 480p variant first; serve the top variant so
+    // the row's quality is what actually plays.
+    var url = muxedTopVariant(master, String(entry.url)) || String(entry.url);
     out.push({
       name: "Vidly • " + label,
       title: "Vidly • " + label + " • HLS",
-      url: String(entry.url),
+      url: url,
       quality: label,
       language: streamLanguage(master, isAnime, isChinese, isDub),
       type: "hls",
