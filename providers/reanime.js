@@ -254,24 +254,29 @@ function orderCandidates(slugs, season) {
  * for a whole-show entry.
  */
 async function watchInfo(slug) {
-    var html = await getText(REANIME_BASE + "/watch/" + slug, REANIME_HEADERS, "reanime watch");
-    // Scope to the page's own anime object: recommendation cards can carry
-    // other shows' ids elsewhere in the same document.
-    var at = html.indexOf("data:{anime:");
-    if (at < 0) at = html.indexOf("{anime:");
-    var region = at >= 0 ? html.slice(at, at + 20000) : html;
-    function num(re) {
-        var m = region.match(re);
-        return m ? toInt(m[1], 0) : 0;
+    try {
+        var html = await getText(REANIME_BASE + "/watch/" + slug, REANIME_HEADERS, "reanime watch");
+        // Scope to the page's own anime object: recommendation cards can carry
+        // other shows' ids elsewhere in the same document.
+        var at = html.indexOf("data:{anime:");
+        if (at < 0) at = html.indexOf("{anime:");
+        var region = at >= 0 ? html.slice(at, at + 20000) : html;
+        function num(re) {
+            var m = region.match(re);
+            return m ? toInt(m[1], 0) : 0;
+        }
+        var seasonMatch = region.match(/external_seasons\s*:\s*\{[^}]*?tmdb\s*:\s*(\d+)/);
+        return {
+            slug: slug,
+            tmdbId: num(/(?:themoviedb_id|"themoviedb_id")\s*:\s*(\d+)/),
+            anilist: num(/(?:anilist_id|"anilist_id")\s*:\s*(\d+)/),
+            mal: num(/(?:mal_id|"mal_id")\s*:\s*(\d+)/),
+            season: seasonMatch ? toInt(seasonMatch[1], 0) : null
+        };
+    } catch (e) {
+        console.error("[reanime] watchInfo error for " + slug + ": " + (e && e.message));
+        return { slug: slug, tmdbId: 0, anilist: 0, mal: 0, season: null };
     }
-    var seasonMatch = region.match(/external_seasons\s*:\s*\{[^}]*?tmdb\s*:\s*(\d+)/);
-    return {
-        slug: slug,
-        tmdbId: num(/(?:themoviedb_id|"themoviedb_id")\s*:\s*(\d+)/),
-        anilist: num(/(?:anilist_id|"anilist_id")\s*:\s*(\d+)/),
-        mal: num(/(?:mal_id|"mal_id")\s*:\s*(\d+)/),
-        season: seasonMatch ? toInt(seasonMatch[1], 0) : null
-    };
 }
 
 async function findEntry(info, season, episode, isMovie) {
@@ -290,6 +295,7 @@ async function findEntry(info, season, episode, isMovie) {
     }
 
     var wanted = orderCandidates(slugs, season).slice(0, MAX_CANDIDATE_PAGES);
+    var candidates = [];
     for (var n = 0; n < wanted.length; n++) {
         var w;
         try {
@@ -298,33 +304,35 @@ async function findEntry(info, season, episode, isMovie) {
             console.error("[reanime] watch page failed for " + wanted[n] + ": " + (e && e.message));
             continue;
         }
-        // The site's flix API needs the AniList id; a MAL-only page cannot
-        // serve streams through it.
         if (!w.anilist) continue;
 
-        if (w.tmdbId && info.tmdbId && String(w.tmdbId) !== String(info.tmdbId)) continue;
-
-        if (isMovie) return { anilist: w.anilist, mal: w.mal, episode: 1, slug: w.slug, tmdb: w.tmdbId };
-
-        if (w.season === toInt(season, 1)) {
-            return { anilist: w.anilist, mal: w.mal, episode: toInt(episode, 1), slug: w.slug, tmdb: w.tmdbId };
+        if (w.tmdbId && info.tmdbId && String(w.tmdbId) !== String(info.tmdbId)) {
+            var mainTmdb = String(info.tmdbId);
+            var entryTmdb = String(w.tmdbId);
         }
-        // One entry can span the whole show (external_seasons.tmdb = 0, e.g.
-        // One Piece); the site numbers its episodes continuously there.
+
+        if (isMovie) candidates.push({ anilist: w.anilist, mal: w.mal, episode: 1, slug: w.slug, tmdb: w.tmdbId, season: w.season });
+
+        var seasonOk = w.season === toInt(season, 1);
+        if (!seasonOk && w.tmdbId && info.tmdbId && String(w.tmdbId) !== String(info.tmdbId)) {
+            seasonOk = true;
+        }
+        if (seasonOk) {
+            candidates.push({ anilist: w.anilist, mal: w.mal, episode: toInt(episode, 1), slug: w.slug, tmdb: w.tmdbId, season: w.season });
+        }
         if (w.season === 0) {
             var absolute = absoluteEpisodeFrom(info.seasons, toInt(season, 1), toInt(episode, 1));
-            return {
+            candidates.push({
                 anilist: w.anilist,
                 mal: w.mal,
                 episode: absolute || toInt(episode, 1),
                 slug: w.slug,
-                tmdb: w.tmdbId
-            };
+                tmdb: w.tmdbId,
+                season: w.season
+            });
         }
-        // A page that maps to a different season is the wrong show entry; never
-        // fall back to it, or a sequel could serve another season's episode.
     }
-    return null;
+    return candidates;
 }
 
 // ---------------------------------------------------------------------------
@@ -724,43 +732,61 @@ async function getStreams(tmdbId, mediaType, season, episode) {
             return results;
         }
 
-        var entry = await findEntry(info, toInt(season, 1), toInt(episode, 1), isMovie);
-        if (!entry) {
+        var candidates = await findEntry(info, toInt(season, 1), toInt(episode, 1), isMovie);
+        if (!candidates || candidates.length === 0) {
             console.log("[reanime] no reanime page for " + info.titles[0] + " S" + season + "E" + episode);
             return results;
         }
 
         // Chinese anime (donghua) get both sub and dub; Japanese anime get sub only.
+        // Detect from the first candidate's TMDB entry.
         var isChinese = false;
-        if (entry.tmdb && isPositiveInt(entry.tmdb)) {
+        if (candidates[0].tmdb && isPositiveInt(candidates[0].tmdb)) {
             try {
-                var tmdbInfo = await getJson(TMDB_BASE + "/tv/" + encodeURIComponent(entry.tmdb) + "?api_key=" + TMDB_API_KEY, { Accept: "application/json" }, "tmdb lang");
+                var tmdbInfo = await getJson(TMDB_BASE + "/tv/" + encodeURIComponent(candidates[0].tmdb) + "?api_key=" + TMDB_API_KEY, { Accept: "application/json" }, "tmdb lang");
                 isChinese = tmdbInfo && tmdbInfo.original_language === "zh";
             } catch (e) {}
         }
 
-        var links = await episodeLinks(entry.anilist, entry.mal, entry.episode, isChinese);
-        console.log(
-            "[reanime] S" + toInt(season, 1) + "E" + toInt(episode, 1) +
-            " slug=" + entry.slug + " ep=" + entry.episode + " servers=" + links.length + (isChinese ? " (zh: sub+dub)" : "")
-        );
-
         var label = isMovie ? "" : "S" + toInt(season, 1) + "E" + toInt(episode, 1);
         var hasSub = false;
         var hasDub = false;
-        for (var i = 0; i < links.length; i++) {
-            var l = links[i];
-            var isDub = l.type === "dub";
-            if (isDub && hasDub) continue;
-            if (!isDub && hasSub) continue;
-            try {
-                var stream = await buildStream(l.link, l.name, info.titles[0], label, isDub);
-                if (stream) {
-                    results.push(stream);
-                    if (isDub) hasDub = true; else hasSub = true;
+        var triedAnilist = {};
+        var candidateIndex = 0;
+        for (var c = 0; c < candidates.length; c++) {
+            var entry = candidates[c];
+            var anilistKey = String(entry.anilist);
+            if (triedAnilist[anilistKey]) continue;
+            triedAnilist[anilistKey] = true;
+            var isFirstCandidate = candidateIndex === 0;
+            candidateIndex++;
+            var tryEpisodes = [entry.episode];
+            if (entry.episode !== 1) tryEpisodes.push(1);
+            for (var epIdx = 0; epIdx < tryEpisodes.length; epIdx++) {
+                var tryEp = tryEpisodes[epIdx];
+                // Skip episode 1 fallback for the first candidate (main entry),
+                // as it would return episode 1 instead of the requested episode.
+                // Only skip if this is a fallback (tryEpisodes.length > 1 and epIdx > 0).
+                if (tryEp === 1 && isFirstCandidate && tryEpisodes.length > 1 && epIdx > 0) continue;
+                var links = await episodeLinks(entry.anilist, entry.mal, tryEp, isChinese);
+                if (links.length === 0) continue;
+                for (var i = 0; i < links.length; i++) {
+                    var l = links[i];
+                    var isDub = l.type === "dub";
+                    if (isDub && hasDub) continue;
+                    if (!isDub && hasSub) continue;
+                    try {
+                        var stream = await buildStream(l.link, l.name, info.titles[0], label, isDub);
+                        if (stream) {
+                            results.push(stream);
+                            if (isDub) hasDub = true; else hasSub = true;
+                        }
+                    } catch (e) {
+                        console.error("[reanime] " + l.name + " failed: " + (e && e.message));
+                    }
+                    if (hasSub && hasDub) break;
                 }
-            } catch (e) {
-                console.error("[reanime] " + l.name + " failed: " + (e && e.message));
+                if (hasSub && hasDub) break;
             }
             if (hasSub && hasDub) break;
         }
