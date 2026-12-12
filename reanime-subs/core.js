@@ -732,7 +732,12 @@ function hlsMaster(url) {
   if (!audioUri || !video || !variant) return new Response("", { status: 400 });
   const relay = (u) => url.origin + "/hls/pl?u=" + encodeURIComponent(u);
   const audioLine = audio.replace(/URI="[^"]*"/, 'URI="' + relay(audioUri[1]) + '"');
-  const body = ["#EXTM3U", "#EXT-X-VERSION:3", audioLine, video, relay(variant)].join("\n");
+  // Defensive: strip any SUBTITLES rendition that might slip into audio/video params
+  const cleanAudio = /TYPE=SUBTITLES/i.test(audioLine) ? "" : audioLine;
+  const cleanVideo = /TYPE=SUBTITLES/i.test(video) ? "" : video;
+  const body = ["#EXTM3U", "#EXT-X-VERSION:3", cleanAudio, cleanVideo, relay(variant)]
+    .filter(Boolean)
+    .join("\n");
   return new Response(body, { headers: HLS_HEADERS });
 }
 
