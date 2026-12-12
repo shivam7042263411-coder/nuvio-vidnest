@@ -71,7 +71,7 @@ const SUB_TIMEOUT_MS = 15000;
 // known subtitle hosts: an open proxy would let anyone route arbitrary traffic
 // through the Worker. Add a provider's host here (subdomains are covered) and
 // redeploy — no other change is needed, /sub/ normalizes any of them.
-const SUBTITLE_HOSTS = ["subtites4you.com", "lostdreamland.cc", "subtitlecat.com"];
+const SUBTITLE_HOSTS = ["subtites4you.com", "lostdreamland.cc"];
 
 function allowedSubHost(hostname) {
   const host = String(hostname || "").toLowerCase();
@@ -80,7 +80,7 @@ function allowedSubHost(hostname) {
 
 export const MANIFEST = {
   id: "cz.reanime.subtitles",
-  version: "1.1.3",
+  version: "1.0.0",
   name: "Reanime.cz Subtitles",
   description:
     "ASS/SSA subtitles from Reanime.cz for anime episodes. Resolves Kitsu, MAL, AniList, AniDB, TMDB, TVDB and IMDb ids to Reanime's catalogue.",
@@ -198,7 +198,8 @@ async function mapIds(source, value) {
         anilist: Number(mappings.anilist_id),
         mal: Number(mappings.mal_id) || 0,
         kitsu: Number(mappings.kitsu_id) || 0,
-        episodes: (body && body.episodes) || {}
+        episodes: (body && body.episodes) || {},
+        titles: titlesFrom(body)
       };
     }
   } catch (e) {}
@@ -355,10 +356,10 @@ export function isEnglish(label) {
   return /^english\b/i.test(String(label || "").trim());
 }
 
-// Signs/songs/forced/honorifics tracks only cover OP/ED and on-screen text. A
+// Signs/songs/forced/honorific tracks only cover OP/ED and on-screen text. A
 // player that picks one looks mistimed: no dialogue, text at odd moments. Full
 // dialogue tracks carry the whole episode.
-const PARTIAL_TRACK = /\b(forced|signs?|songs?|honorifics?|karaoke|lyrics?)\b/i;
+const PARTIAL_TRACK = /\b(forced|signs?|songs?|honorific|karaoke|lyrics?)\b/i;
 
 export function isFullTrack(track) {
   return !PARTIAL_TRACK.test(String((track && track.language) || ""));
@@ -374,6 +375,199 @@ function shortHash(text) {
 }
 
 // ---------------------------------------------------------------------------
+// SubDL — user-uploaded subtitles. Enabled by the SUBDL_API_KEY secret; without
+// it this source contributes nothing. Files arrive as a ZIP containing the .ass,
+// so the episode's bytes are fetched and unpacked in the Worker, never exposing
+// the API key in a URL the player can see.
+// ---------------------------------------------------------------------------
+
+const SUBDL_API = "https://api.subdl.com/api/v1/subtitles";
+const SUBDL_FILE = "https://dl.subdl.com";
+const SUBDL_MAX_TRACKS = 3;
+// dl.subdl.com allows 50 downloads per ~8 hours, so it is only touched to serve
+// a track, never to inspect one: rows whose name does not state .ass/.ssa are
+// not listed. Those uploads cannot be verified without spending a download.
+const SUBDL_CACHE_SECONDS = 86400;
+// A 15 MB .ass exists; refuse anything absurd rather than inflate it.
+const SUBDL_MAX_BYTES = 30 * 1024 * 1024;
+
+function subdlKey(env) {
+  return (env && env.SUBDL_API_KEY) || "";
+}
+
+// Kitsunekko-style archives key on titles, so keep every name ani.zip knows.
+function titlesFrom(body) {
+  const titles = (body && body.titles) || {};
+  const list = [titles.en, titles["x-jat"], titles.ja]
+    .concat(Object.keys(titles).map((key) => titles[key]))
+    .concat((body && body.synonyms) || []);
+  return [...new Set(list.filter(Boolean))];
+}
+
+async function aniZipTitles(anilistId) {
+  const body = await requestJson(ANIZIP + "?anilist_id=" + encodeURIComponent(anilistId));
+  return titlesFrom(body);
+}
+
+async function subdlTracks(titles, mediaType, season, episode, env) {
+  const key = subdlKey(env);
+  const title = titles.length ? titles[0] : "";
+  if (!key || !title) return [];
+  // Out of downloads until the window resets: list nothing rather than tracks
+  // that cannot be served.
+  if (await subdlBlocked()) return [];
+
+  const params = new URLSearchParams({ api_key: key, film_name: title, languages: "EN" });
+  if (mediaType === "movie") {
+    params.set("type", "movie");
+  } else {
+    params.set("type", "tv");
+    params.set("season_number", String(season || 1));
+    params.set("episode_number", String(episode));
+  }
+
+  const body = await requestJson(SUBDL_API + "?" + params.toString());
+  const rows = (body && (body.subtitles || body.results)) || [];
+  // A batch is not an episode: SubDL maps "S01E53" onto episode 1 with
+  // episode_end 53, so the release name is checked against the episode asked
+  // for, and multi-episode uploads are skipped.
+  const wanted = new RegExp("S0*" + season + "E0*" + episode + "(?![0-9])", "i");
+  const anyEpisode = /S\d+E\d+/i;
+  const tracks = [];
+  for (const row of rows) {
+    const name = String(row.name || "");
+    // Only a single-episode upload is safe: a season pack holds several files
+    // and the one we would unpack first may be a different episode.
+    const from = Number(row.episode_from);
+    const to = Number(row.episode_end);
+    if (row.full_season || Number(row.episode) <= 0) continue;
+    if (mediaType !== "movie" && !(from === to && to === episode)) continue;
+    const release = String(row.release_name || name);
+    if (anyEpisode.test(release) && !wanted.test(release)) continue;
+    // /subtitle/3775806-8698093.zip?api_key=... -> 3775806-8698093
+    const id = (/(\d+-\d+)\.zip/.exec(String(row.url || "")) || [])[1];
+    if (!id) continue;
+    // The name is the file SubDL will hand out. Only .ass/.ssa is listed: a
+    // .zip row could hold anything and checking it would cost a download.
+    const ext = /\.ass$/i.test(name) ? ".ass" : /\.ssa$/i.test(name) ? ".ssa" : null;
+    if (!ext) continue;
+    tracks.push({
+      id: id,
+      label: "English (" + release.replace(/\.(ass|ssa)$/i, "").slice(0, 70) + ")",
+      ext: ext
+    });
+  }
+
+  return tracks.slice(0, SUBDL_MAX_TRACKS);
+}
+
+// Minimal ZIP reader: first .ass/.ssa entry, stored or deflated.
+async function unzipFirstSubtitle(buffer) {
+  const view = new DataView(buffer);
+  const bytes = new Uint8Array(buffer);
+  let eocd = -1;
+  for (let i = bytes.length - 22; i >= 0 && i > bytes.length - 66000; i--) {
+    if (view.getUint32(i, true) === 0x06054b50) {
+      eocd = i;
+      break;
+    }
+  }
+  if (eocd < 0) throw new Error("not a zip");
+  const count = view.getUint16(eocd + 10, true);
+  let at = view.getUint32(eocd + 16, true);
+
+  for (let n = 0; n < count; n++) {
+    if (view.getUint32(at, true) !== 0x02014b50) break;
+    const method = view.getUint16(at + 10, true);
+    const compressed = view.getUint32(at + 20, true);
+    const nameLength = view.getUint16(at + 28, true);
+    const extraLength = view.getUint16(at + 30, true);
+    const commentLength = view.getUint16(at + 32, true);
+    const localAt = view.getUint32(at + 42, true);
+    const name = new TextDecoder().decode(bytes.subarray(at + 46, at + 46 + nameLength));
+    at += 46 + nameLength + extraLength + commentLength;
+    if (!/\.(ass|ssa)$/i.test(name)) continue;
+
+    const localName = view.getUint16(localAt + 26, true);
+    const localExtra = view.getUint16(localAt + 28, true);
+    const start = localAt + 30 + localName + localExtra;
+    const data = bytes.subarray(start, start + compressed);
+    let text;
+    if (method === 0) {
+      text = new TextDecoder().decode(data);
+    } else if (method === 8) {
+      const stream = new Blob([data]).stream().pipeThrough(new DecompressionStream("deflate-raw"));
+      text = await new Response(stream).text();
+    } else {
+      continue;
+    }
+    if (text.length > SUBDL_MAX_BYTES) throw new Error("subtitle too large");
+    return text;
+  }
+  throw new Error("no subtitle inside the zip");
+}
+
+// SubDL's 50-downloads-per-window limit answers 429 with a retry-after. Remember
+// it for that long so the listing stops offering tracks that would fail.
+const SUBDL_BLOCK_KEY = "https://subdl-quota.internal/blocked";
+
+function edgeCache() {
+  return typeof caches !== "undefined" && caches.default ? caches.default : null;
+}
+
+async function subdlBlocked() {
+  const cache = edgeCache();
+  return cache ? !!(await cache.match(SUBDL_BLOCK_KEY).catch(() => null)) : false;
+}
+
+async function markSubdlBlocked(retryAfter) {
+  const cache = edgeCache();
+  if (!cache) return;
+  const wait = Math.min(Number(retryAfter) || 3600, 86400);
+  await cache
+    .put(SUBDL_BLOCK_KEY, new Response("1", { headers: { "Cache-Control": "max-age=" + wait } }))
+    .catch(() => {});
+}
+
+// /subdl/<id>.ass — fetch that upload, unpack it, style it, serve it.
+async function subdlResponse(url, env) {
+  const key = subdlKey(env);
+  if (!key) return new Response("", { status: 404 });
+  const id = url.pathname.slice("/subdl/".length).replace(/\.(ass|ssa)$/i, "");
+  if (!/^\d+-\d+$/.test(id)) return new Response("", { status: 400 });
+  // SubDL allows 50 downloads per ~8 hours, so the finished track is cached at
+  // the edge: replaying an episode must not spend another download.
+  const cache = edgeCache();
+  const cacheKey = "https://subdl-cache.internal/" + id;
+  if (cache) {
+    const hit = await cache.match(cacheKey).catch(() => null);
+    if (hit) return hit;
+  }
+  try {
+    const response = await fetch(SUBDL_FILE + "/subtitle/" + id + ".zip?api_key=" + encodeURIComponent(key), {
+      headers: { "User-Agent": UA }
+    });
+    if (response.status === 429) {
+      await markSubdlBlocked(response.headers.get("retry-after"));
+      return new Response("", { status: 502 });
+    }
+    if (!response.ok) return new Response("", { status: 502 });
+    const text = ensureAssHeader(await unzipFirstSubtitle(await response.arrayBuffer()));
+    if (!looksLikeAss(text)) return new Response("", { status: 502 });
+    const served = new Response(embedAssFont(normalizeAss(text)), {
+      headers: {
+        "Content-Type": "text/plain; charset=utf-8",
+        "Access-Control-Allow-Origin": "*",
+        "Cache-Control": "public, max-age=" + SUBDL_CACHE_SECONDS
+      }
+    });
+    if (cache) await cache.put(cacheKey, served.clone()).catch(() => {});
+    return served;
+  } catch (e) {
+    return new Response("", { status: 502 });
+  }
+}
+
 // Reanime: English .ass/.ssa full-dialogue tracks for one episode.
 async function reanimeTracks(anilistId, malId, episode) {
   const links = await playerLinks(anilistId, malId, episode);
@@ -393,22 +587,17 @@ async function reanimeTracks(anilistId, malId, episode) {
     }
   }
 
-  // Keep full dialogue tracks only: English full-dialogue .ass/.ssa, never
-  // signs/forced/honorifics. .srt tracks are included too — /sub/ converts them
-  // to ASS and applies the fixed dialogue style (Gandhi Sans, outline 4,
-  // bottom-centre, embedded font). Return every English dialogue track Reanime
-  // has so the viewer always gets the maximum working subtitle set.
+  // Keep full dialogue tracks: English .ass/.ssa and .srt (including dubtitles).
+  // Signs/songs/forced/honorifics are never served as dialogue.
   const full = english.filter(isFullTrack);
-  // Sort: default:true first, then native .ass before .srt, then original order.
-  full.sort((a, b) => {
-    if (Number(b.isDefault) !== Number(a.isDefault)) return Number(b.isDefault) - Number(a.isDefault);
-    const aAss = isAss(a);
-    const bAss = isAss(b);
-    if (aAss !== bAss) return aAss ? -1 : 1;
-    return 0;
-  });
+  const ass = full.filter(isAss);
+  const srt = full.filter(isSrt);
+  // Native .ass dialogue tracks first (default flag first), then .srt tracks
+  // including dubtitles which read the dub script against a sub stream.
+  const chosen = [...ass.sort((a, b) => Number(b.isDefault) - Number(a.isDefault)),
+                  ...srt.sort((a, b) => Number(b.isDefault) - Number(a.isDefault))];
 
-  return full.map((track) => ({
+  return chosen.map((track) => ({
     url: track.url,
     lang: languageCode(track.language),
     label: track.language || "Reanime"
@@ -436,11 +625,23 @@ export async function getSubtitles(mediaType, rawId, origin = "", env = {}) {
   const anilistId = resolved.anilist;
   const malId = resolved.mal || mapping.mal;
 
-  // Only Reanime source — SubDL and SubtitleCat removed.
-  const reanime = await reanimeTracks(anilistId, malId, episode).catch(() => []);
+  // Reanime is the only source for now; the label below keeps room for more.
+  // Sources are independent: a keyed one that is missing or broken must never
+  // take the others down with it.
+  const titles = resolved.titles && resolved.titles.length
+    ? resolved.titles
+    : mapping.titles && mapping.titles.length
+      ? mapping.titles
+      : subdlKey(env) ? await aniZipTitles(anilistId).catch(() => []) : [];
 
-  return reanime.map((track) => {
-    const ext = /\.ssa$/i.test(String(track.url).split("?")[0]) ? ".ssa" : ".ass";
+  const [reanime, subdl] = await Promise.all([
+    reanimeTracks(anilistId, malId, episode).catch(() => []),
+    subdlTracks(titles, mediaType, season, episode, env).catch(() => [])
+  ]);
+
+  const out = reanime.map((track) => {
+    const urlPath = String(track.url).split("?")[0];
+    const ext = /\.ssa$/i.test(urlPath) ? ".ssa" : (/\.srt$/i.test(urlPath) ? ".srt" : ".ass");
     return {
       id: "reanime-" + shortHash(track.url),
       // Served through this addon so normalizeAss() can fix position and size
@@ -450,6 +651,18 @@ export async function getSubtitles(mediaType, rawId, origin = "", env = {}) {
       label: "Reanime · " + track.label
     };
   });
+
+  // SubDL is user uploads: show them after the matched Reanime track so the
+  // player still auto-picks the one that lines up with Reanime's video.
+  for (const track of subdl) {
+    out.push({
+      id: "subdl-" + track.id,
+      url: origin + "/subdl/" + track.id + track.ext,
+      lang: "en",
+      label: "SubDL · " + track.label
+    });
+  }
+  return out;
 }
 
 function json(value, status = 200) {
@@ -525,7 +738,7 @@ const ASS_HEADER = "[Script Info]\nScriptType: v4.00+\nPlayResX: 1920\nPlayResY:
 const ASS_FORMAT =
   "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding";
 const ASS_STYLE =
-  "Style: Default,Gandhi Sans,80,&H00FFFFFF,&H000000FF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,2,0,2,10,10,60,1";
+  "Style: Default,Gandhi Sans,80,&H00FFFFFF,&H000000FF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,4,0,2,10,10,60,1";
 const ASS_EVENT_FORMAT = "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text";
 
 // Reanime ships a plain .srt for some specials (Undead Unluck Winter-hen is one)
@@ -598,10 +811,6 @@ function ensureAssHeader(text) {
 // retried there before failing.
 const SUB_FALLBACK = "https://fetch2.subtites4you.com";
 
-function edgeCache() {
-  return typeof caches !== "undefined" && caches.default ? caches.default : null;
-}
-
 async function reanimeSubtitle(target) {
   const load = async (href) => {
     const raw = await request(href, {}, SUB_TIMEOUT_MS);
@@ -630,25 +839,14 @@ async function subtitleResponse(url) {
     const shift = Number(url.searchParams.get("shift")) || 0;
     const asked = Number(url.searchParams.get("rate"));
     const rate = asked > 0 && asked !== Infinity ? asked : 1;
-    // The normalized+styled body (with the embedded font) is expensive to
-    // recompute on every replay: cache it at the edge for 24 h, keyed by the
-    // upstream plus any retiming, exactly like /subdl/.
-    const cache = edgeCache();
-    const cacheKey = "https://sub-cache.internal/" + encodeURIComponent(upstream) + "?shift=" + shift + "&rate=" + rate;
-    if (cache) {
-      const hit = await cache.match(cacheKey).catch(() => null);
-      if (hit) return hit;
-    }
     const text = await reanimeSubtitle(target);
-    const served = new Response(embedAssFont(normalizeAss(retimeAss(text, shift, rate))), {
+    return new Response(embedAssFont(normalizeAss(retimeAss(text, shift, rate))), {
       headers: {
         "Content-Type": "text/plain; charset=utf-8",
         "Access-Control-Allow-Origin": "*",
         "Cache-Control": "public, max-age=86400"
       }
     });
-    if (cache) await cache.put(cacheKey, served.clone()).catch(() => {});
-    return served;
   } catch (e) {
     return new Response("", { status: 502 });
   }
@@ -672,24 +870,12 @@ const HLS_HEADERS = {
   "Cache-Control": "no-store"
 };
 
-// The plugin only ever relays flixcloud variant playlists, fetched either via
-// its enc-dec.app parse service or directly. Anything else would make
-// /hls/pl an open proxy, so reject every other host.
-function allowedHlsHost(hostname) {
-  const host = String(hostname || "").toLowerCase();
-  return (
-    host === "enc-dec.app" ||
-    host.endsWith(".enc-dec.app") ||
-    host === "flixcloud.cc" ||
-    host.endsWith(".flixcloud.cc")
-  );
-}
-
-// The parse URL wraps the real flixcloud url in `?url=`. A variant URL passed
-// directly (no `?url=`) is used as-is.
+// The parse URL wraps the real flixcloud url in `?url=`. A relative URI in its
+// playlist (only ever `key.bin`) belongs to that url's directory, not enc-dec.app.
 function flixUrl(parseUrl) {
   const inner = new URL(parseUrl).searchParams.get("url");
-  return inner || parseUrl;
+  if (!inner) throw new Error("parse url has no url parameter");
+  return inner;
 }
 
 function resolvePlaylist(text, base) {
@@ -708,7 +894,6 @@ async function hlsPlaylist(url) {
   try {
     const parseUrl = url.searchParams.get("u");
     if (!parseUrl) return new Response("", { status: 400 });
-    if (!allowedHlsHost(new URL(parseUrl).hostname)) return new Response("", { status: 400 });
     const base = flixUrl(parseUrl);
     const text = await request(parseUrl, { headers: { "User-Agent": UA } });
     if (!text.startsWith("#EXTM3U")) throw new Error("playlist not plain");
@@ -729,12 +914,7 @@ function hlsMaster(url) {
   if (!audioUri || !video || !variant) return new Response("", { status: 400 });
   const relay = (u) => url.origin + "/hls/pl?u=" + encodeURIComponent(u);
   const audioLine = audio.replace(/URI="[^"]*"/, 'URI="' + relay(audioUri[1]) + '"');
-  // Defensive: strip any SUBTITLES rendition that might slip into audio/video params
-  const cleanAudio = /TYPE=SUBTITLES/i.test(audioLine) ? "" : audioLine;
-  const cleanVideo = /TYPE=SUBTITLES/i.test(video) ? "" : video;
-  const body = ["#EXTM3U", "#EXT-X-VERSION:3", cleanAudio, cleanVideo, relay(variant)]
-    .filter(Boolean)
-    .join("\n");
+  const body = ["#EXTM3U", "#EXT-X-VERSION:3", audioLine, video, relay(variant)].join("\n");
   return new Response(body, { headers: HLS_HEADERS });
 }
 
@@ -747,14 +927,10 @@ export async function handleRequest(request, env = {}) {
     if (url.pathname === "/hls/pl") return hlsPlaylist(url);
     if (url.pathname === "/manifest.json") return json(MANIFEST);
     if (url.pathname === "/" || url.pathname === "/health") {
-      return json({
-        ok: true,
-        addon: MANIFEST.name,
-        version: MANIFEST.version,
-        sources: { reanime: true }
-      });
+      return json({ ok: true, addon: MANIFEST.name });
     }
     if (url.pathname.startsWith("/sub/")) return subtitleResponse(url);
+    if (url.pathname.startsWith("/subdl/")) return subdlResponse(url, env);
 
     // /subtitles/<type>/<id>.json and /subtitles/<type>/<id>/<extra>.json
     const match = /^\/subtitles\/([^/]+)\/(.+)\.json$/.exec(url.pathname);

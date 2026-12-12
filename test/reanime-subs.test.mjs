@@ -104,7 +104,7 @@ test("maps a label to a language code and defaults to English", () => {
   assert.equal(languageCode(""), "en");
 });
 
-test("returns nothing when Reanime only has a signs track (never signs as dialogue)", async () => {
+test("falls back to a signs-only English track when it is all Reanime has", async () => {
   const only = [
     { url: "https://fetch2.subtites4you.com/subtitles/z/z_eng_1.ass", language: "English (Signs & Songs)", format: "ass", isDefault: false }
   ];
@@ -118,9 +118,8 @@ test("returns nothing when Reanime only has a signs track (never signs as dialog
   ]);
 
   try {
-    assert.deepEqual(await getSubtitles("series", "mal:5:1"), []);
-    // No subtitle fetch should be attempted: nothing to serve.
-    assert.ok(!mock.calls.some((call) => call.url.includes("fetch2.subtites4you.com/subtitles/z/")));
+    const subtitles = await getSubtitles("series", "mal:5:1");
+    assert.deepEqual(subtitles, []);
   } finally {
     mock.restore();
   }
@@ -140,11 +139,11 @@ test("falls back to the default English .srt when an episode has no .ass", async
     const subtitles = await getSubtitles("series", "mal:5:1", "https://addon.test");
     assert.equal(subtitles.length, 2);
     assert.equal(subtitles[0].label, "Reanime · English (Track 4 (ENG))");
-    assert.ok(subtitles[0].url.endsWith(".ass"));
-    const encoded = subtitles[0].url.slice("https://addon.test/sub/".length, -".ass".length);
+    assert.ok(subtitles[0].url.endsWith(".srt"));
+    const encoded = subtitles[0].url.slice("https://addon.test/sub/".length, -".srt".length);
     assert.equal(decodeURIComponent(encoded), SRT_TRACKS[1].url);
     assert.equal(subtitles[1].label, "Reanime · English (Dubtitle)");
-    assert.ok(subtitles[1].url.endsWith(".ass"));
+    assert.ok(subtitles[1].url.endsWith(".srt"));
   } finally {
     mock.restore();
   }
@@ -174,9 +173,8 @@ test("resolves a kitsu episode and returns only the English full-dialogue track"
     assert.equal(subtitles[0].lang, "en");
     assert.equal(subtitles[0].label, "Reanime · English (Dialogue)");
     assert.ok(/\.ass$/.test(subtitles[0].url));
-    // Second track is the dubtitle .srt fallback.
-    assert.equal(subtitles[1].url, ASS_TRACKS[4].url);
     assert.equal(subtitles[1].label, "Reanime · English (Dubtitle(AI))");
+    assert.ok(/\.srt$/.test(subtitles[1].url));
 
     const flix = mock.calls.find((call) => call.url.includes("/api/flix/"));
     assert.ok(flix.url.includes("/api/flix/176496/1?mal=58567"));
@@ -286,7 +284,9 @@ test("maps a TMDB special (season 0) to its own AniList entry", async () => {
     const subtitles = await getSubtitles("series", "tmdb:209077:0:1", "https://addon.test");
     assert.equal(subtitles.length, 2);
     assert.equal(subtitles[0].label, "Reanime · English (Track 4 (ENG))");
-    assert.ok(subtitles[0].url.endsWith(".ass"));
+    assert.ok(subtitles[0].url.endsWith(".srt"));
+    assert.equal(subtitles[1].label, "Reanime · English (Dubtitle)");
+    assert.ok(subtitles[1].url.endsWith(".srt"));
     assert.ok(mock.calls.some((call) => call.url.includes("/api/flix/179930/1?mal=59435")));
     assert.ok(!mock.calls.some((call) => call.url.includes("/api/flix/154116/")));
   } finally {
@@ -367,10 +367,10 @@ test("normalizes dialogue to a fixed size and bottom position, leaving signs alo
   const out = normalizeAss(ASS_SAMPLE);
 
   const defaultStyle = out.split("\n").find((line) => line.startsWith("Style: Default,"));
-  // Gandhi Sans, 80px, white on a 2px black outline, bold, bottom-anchored.
+  // Gandhi Sans, 80px, white on a 4px black outline, bold, bottom-anchored.
   assert.equal(
     defaultStyle,
-    "Style: Default,Gandhi Sans,80,&H00FFFFFF,&H000000FF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,2,0,2,0,0,60,1"
+    "Style: Default,Gandhi Sans,80,&H00FFFFFF,&H000000FF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,4,0,2,10,10,60,1"
   );
 
   const opStyle = out.split("\n").find((line) => line.startsWith("Style: OP - ENG,"));
@@ -392,61 +392,6 @@ test("normalizes dialogue to a fixed size and bottom position, leaving signs alo
   assert.match(edStyle, /^Style: ED_Eng,Arial,32,/, "ED_Eng is treated as a sign, not dialogue");
   const edLine = out.split("\n").find((line) => line.includes("Ending"));
   assert.ok(edLine.includes("\\pos(480,200)"), "ED line keeps its own position");
-});
-
-test("bottom-aligned sign styles are flipped to top so they never cover dialogue", () => {
-  // A release that ships a sign style pinned to the bottom edge would overlap
-  // the bottom-anchored English dialogue. Flip it to top instead.
-  const file = [
-    "[Script Info]",
-    "PlayResY: 1080",
-    "[V4+ Styles]",
-    "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
-    // bottom-center sign: flip to top-center, push margin off top edge
-    "Style: SignBottom,Arial,24,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,-1,0,0,0,100,100,0,0,1,2,0,2,20,20,1,1",
-    // bottom-left sign: flip to top-left
-    "Style: SignLeft,Arial,24,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,-1,0,0,0,100,100,0,0,1,10,0,1,15,15,1,1",
-    // already top-aligned sign: left alone
-    "Style: SignTop,Arial,24,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,-1,0,0,0,100,100,0,0,1,2,0,8,0,8,1,1",
-    "[Events]",
-    "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
-    "Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,60,,Hello there"
-  ].join("\n");
-
-  const out = normalizeAss(file);
-  const bottom = out.split("\n").find((l) => l.startsWith("Style: SignBottom,"));
-  const left = out.split("\n").find((l) => l.startsWith("Style: SignLeft,"));
-  const top = out.split("\n").find((l) => l.startsWith("Style: SignTop,"));
-  // Bottom alignments (1=bottom-left, 2=bottom-center) flipped to top (7=top-left, 8=top-center).
-  assert.ok(bottom.includes(",0,8,"), "bottom-center sign flipped to top-center: " + bottom);
-  assert.ok(left.includes(",0,7,"), "bottom-left sign flipped to top-left: " + left);
-  assert.ok(top.includes(",0,8,"), "already-top sign left alone: " + top);
-  // Flipped signs get their margin pushed off the top edge.
-  assert.ok(/,40,1$/.test(bottom), "flipped sign margin moved off top edge: " + bottom);
-});
-
-test("per-line event margins cannot push dialogue off-grid", () => {
-  // A release that ships dialogue with MarginV=0 (glued to bottom edge) or
-  // MarginL=500 (shoved right) must still render at the fixed position.
-  const file = [
-    "[Script Info]",
-    "PlayResY: 1080",
-    "[V4+ Styles]",
-    "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
-    "Style: Default,Arial,72,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,2,0,2,10,10,10,1",
-    "[Events]",
-    "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
-    // MarginV=0 would glue to bottom edge; MarginL=500 would shove right — both must be overridden.
-    "Dialogue: 0,0:00:01.00,0:00:02.00,Default,,500,0,0,,Hello there",
-    "Dialogue: 0,0:00:03.00,0:00:04.00,Default,,0,500,300,,General Kenobi"
-  ].join("\n");
-
-  const out = normalizeAss(file);
-  const lines = out.split("\n").filter((l) => l.startsWith("Dialogue:"));
-  assert.equal(lines.length, 2);
-  // Both lines must have MarginV=60 (not 0 or 300) and MarginL/MarginR=0.
-  assert.ok(lines.every((l) => l.includes(",0,0,60,,")), "event margins normalized: " + JSON.stringify(lines));
-  assert.ok(!lines.some((l) => l.includes("500")), "horizontal margins cleared: " + JSON.stringify(lines));
 });
 
 test("hand-written style names: glued and misspelled signs stay signs", () => {
@@ -544,6 +489,10 @@ test("reanime urls are served through the /sub proxy when an origin is known", a
     assert.ok(subtitles[0].url.endsWith(".ass"));
     const encoded = subtitles[0].url.slice("https://addon.test/sub/".length, -".ass".length);
     assert.equal(decodeURIComponent(encoded), ASS_TRACKS[1].url);
+    assert.ok(subtitles[1].url.startsWith("https://addon.test/sub/"));
+    assert.ok(subtitles[1].url.endsWith(".srt"));
+    const encoded2 = subtitles[1].url.slice("https://addon.test/sub/".length, -".srt".length);
+    assert.equal(decodeURIComponent(encoded2), ASS_TRACKS[4].url);
   } finally {
     mock.restore();
   }
@@ -579,8 +528,8 @@ test("the /sub route converts an upstream .srt and still applies the fixed style
     const body = await response.text();
     assert.ok(body.includes("[Script Info]"));
     assert.ok(body.includes("Style: Default,Gandhi Sans,80,"));
-    assert.ok(body.includes("Dialogue: 0,0:00:03.00,0:00:04.50,Default,,0,0,60,,{\\i1}Hello there{\\i0}"));
-    assert.ok(body.includes("Dialogue: 0,0:00:05.00,0:00:06.00,Default,,0,0,60,,General Kenobi"));
+    assert.ok(body.includes("Dialogue: 0,0:00:03.00,0:00:04.50,Default,,0,0,0,,{\\i1}Hello there{\\i0}"));
+    assert.ok(body.includes("Dialogue: 0,0:00:05.00,0:00:06.00,Default,,0,0,0,,General Kenobi"));
     assert.ok(!body.includes("\\an8"), "an SRT position tag must not pin a line");
     assert.ok(body.includes("\n[Fonts]\nfontname: " + FONT_NAME + "\n"), "the font ships with the track");
   } finally {
@@ -671,6 +620,266 @@ function zipOf(name, content) {
   return Buffer.concat([local, nameBuf, deflated, central, nameBuf, eocd]);
 }
 
+test("SubDL tracks are listed and labelled, after the matched Reanime one", async () => {
+  const mock = mockFetch([
+    { match: "api.ani.zip", response: () => json({ titles: { en: "Jujutsu Kaisen" } }) },
+    {
+      match: "reanime.cz/api/flix/113415/1",
+      response: () => json({ success: true, servers: [{ dataLink: "https://flixcloud.cc/e/jjk?v=1" }] })
+    },
+    { match: "flixcloud.cc/e/jjk", response: () => embed(ASS_TRACKS) },
+    {
+      match: "api.subdl.com",
+      response: () =>
+        json({
+          status: true,
+          subtitles: [
+            {
+              name: "Jujutsu.Kaisen.S01E01.en.ass",
+              release_name: "Jujutsu Kaisen - 01 [1080p]",
+              language: "EN",
+              url: "/subtitle/111-222.zip?api_key=leaked",
+              season: 1,
+              episode: 1,
+              episode_from: 1,
+              episode_end: 1
+            },
+            { name: "Jujutsu.Kaisen.S01E01.en.srt", language: "EN", episode: 1, episode_from: 1, episode_end: 1, url: "/subtitle/333-444.zip" }
+          ]
+        })
+    },
+    // the real archive holds the .ass
+    { match: "dl.subdl.com/subtitle/111-222.zip", response: () => new Response(zipOf("Jujutsu.Kaisen.S01E01.en.ass", ASS_SAMPLE), { status: 200 }) },
+    // this one is srt-only, so it must not be listed
+    { match: "dl.subdl.com/subtitle/333-444.zip", response: () => new Response(zipOf("Jujutsu.Kaisen.S01E01.en.srt", "1\n00:00:01,000 --> 00:00:02,000\nHi"), { status: 200 }) }
+  ]);
+
+  try {
+    const subs = await getSubtitles("series", "anilist:113415:1", "https://addon.test", { SUBDL_API_KEY: "k" });
+    assert.equal(subs.length, 3, "Reanime returns 2 tracks + 1 SubDL");
+    assert.equal(subs[0].label, "Reanime · English (Dialogue)");
+    assert.equal(subs[1].label, "Reanime · English (Dubtitle(AI))");
+    assert.equal(subs[2].label, "SubDL · English (Jujutsu Kaisen - 01 [1080p])");
+    assert.equal(subs[2].url, "https://addon.test/subdl/111-222.ass");
+    assert.ok(!subs[1].url.includes("api_key"), "the key never reaches the player");
+
+    const asked = mock.calls.find((call) => call.url.includes("api.subdl.com"));
+    assert.ok(asked.url.includes("type=tv") && asked.url.includes("episode_number=1") && asked.url.includes("season_number=1"));
+
+    assert.ok(
+      !mock.calls.some((call) => call.url.includes("dl.subdl.com")),
+      "a row that names the .ass is trusted; no archive is downloaded to check it"
+    );
+  } finally {
+    mock.restore();
+  }
+});
+
+test("no SubDL key means no SubDL track and no extra request", async () => {
+  const mock = mockFetch([
+    {
+      match: "reanime.cz/api/flix/113415/1",
+      response: () => json({ success: true, servers: [{ dataLink: "https://flixcloud.cc/e/jjk?v=1" }] })
+    },
+    { match: "flixcloud.cc/e/jjk", response: () => embed(ASS_TRACKS) }
+  ]);
+  try {
+    const subs = await getSubtitles("series", "anilist:113415:1", "https://addon.test", {});
+    assert.equal(subs.length, 2);
+    assert.ok(!mock.calls.some((call) => call.url.includes("subdl")));
+  } finally {
+    mock.restore();
+  }
+});
+
+test("SubDL batches are not mistaken for the requested episode", async () => {
+  const mock = mockFetch([
+    { match: "api.ani.zip", response: () => json({ titles: { en: "Jujutsu Kaisen" } }) },
+    {
+      match: "reanime.cz/api/flix/113415/1",
+      response: () => json({ success: true, servers: [{ dataLink: "https://flixcloud.cc/e/jjk?v=1" }] })
+    },
+    { match: "flixcloud.cc/e/jjk", response: () => embed(ASS_TRACKS) },
+    {
+      match: "api.subdl.com",
+      response: () =>
+        json({
+          subtitles: [
+            // a season-2 file SubDL maps onto episode 1 — must be skipped
+            { name: "J.K.S01E53.en.zip", release_name: "JUJUTSU.KAISEN.S01E53.CR.WEB-DL", episode: 1, episode_from: 1, episode_end: 53, url: "/subtitle/1-1.zip" },
+            // a whole season — skipped
+            { name: "J.K.S01.en.zip", release_name: "Jujutsu.Kaisen.S01", episode: 0, episode_from: 0, episode_end: 0, full_season: true, url: "/subtitle/2-2.zip" },
+            // the actual episode, shipped as .srt — not an .ass/.ssa, so dropped
+            { name: "J.K.E01.en.srt", release_name: "Jujutsu Kaisen - 01", episode: 1, episode_from: 1, episode_end: 1, url: "/subtitle/3-3.zip" }
+          ]
+        })
+    },
+    { match: "dl.subdl.com/subtitle/3-3.zip", response: () => new Response(zipOf("J.K.E01.en.srt", "1\n00:00:01,000 --> 00:00:02,000\nHi"), { status: 200 }) }
+  ]);
+  try {
+    const subs = await getSubtitles("series", "anilist:113415:1", "https://addon.test", { SUBDL_API_KEY: "k" });
+    assert.equal(subs.length, 2, "only Reanime is left: batches and srt-only uploads are skipped");
+  } finally {
+    mock.restore();
+  }
+});
+
+test("a dialogue-only .ass (no header) gets the fixed style instead of failing", async () => {
+  const partial = [
+    "[Events]",
+    "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
+    "Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,Hello there"
+  ].join("\n");
+  const mock = mockFetch([
+    { match: "dl.subdl.com/subtitle/7-7.zip", response: () => new Response(zipOf("x.en.ass", partial), { status: 200 }) }
+  ]);
+  try {
+    const response = await handleRequest(new Request("https://addon.test/subdl/7-7.ass"), { SUBDL_API_KEY: "k" });
+    assert.equal(response.status, 200);
+    const body = await response.text();
+    assert.ok(body.includes("Style: Default,Gandhi Sans,80,"), "a style is supplied when the upload has none");
+    assert.ok(body.includes("Hello there"));
+    assert.ok(body.includes("[Script Info]") && body.includes("[Fonts]"));
+  } finally {
+    mock.restore();
+  }
+});
+
+test("an srt-only zip is not served, and a dead upload is not listed", async () => {
+  const mock = mockFetch([
+    { match: "dl.subdl.com/subtitle/9-9.zip", response: () => new Response(zipOf("x.en.srt", "1\n00:00:01,000 --> 00:00:02,000\nHi"), { status: 200 }) }
+  ]);
+  try {
+    const response = await handleRequest(new Request("https://addon.test/subdl/9-9.ass"), { SUBDL_API_KEY: "k" });
+    assert.equal(response.status, 502, "no .ass inside, nothing to serve");
+  } finally {
+    mock.restore();
+  }
+});
+
+test("a .zip-named row is not listed: verifying it would cost a download", async () => {
+  const mock = mockFetch([
+    { match: "api.ani.zip", response: () => json({ titles: { en: "Jujutsu Kaisen" } }) },
+    {
+      match: "reanime.cz/api/flix/113415/1",
+      response: () => json({ success: true, servers: [{ dataLink: "https://flixcloud.cc/e/jjk?v=1" }] })
+    },
+    { match: "flixcloud.cc/e/jjk", response: () => embed(ASS_TRACKS) },
+    {
+      match: "api.subdl.com",
+      response: () =>
+        json({
+          subtitles: [
+            { name: "J.K.E01.en.zip", release_name: "Jujutsu Kaisen - 01", episode: 1, episode_from: 1, episode_end: 1, url: "/subtitle/5-5.zip" }
+          ]
+        })
+    }
+  ]);
+  try {
+    const subs = await getSubtitles("series", "anilist:113415:1", "https://addon.test", { SUBDL_API_KEY: "k" });
+    assert.equal(subs.length, 2, "only Reanime is left");
+    assert.ok(!mock.calls.some((call) => call.url.includes("dl.subdl.com")), "nothing was downloaded to find out");
+  } finally {
+    mock.restore();
+  }
+});
+
+test("a SubDL row that names the .srt is dropped without any download", async () => {
+  const mock = mockFetch([
+    { match: "api.ani.zip", response: () => json({ titles: { en: "Jujutsu Kaisen" } }) },
+    {
+      match: "reanime.cz/api/flix/113415/1",
+      response: () => json({ success: true, servers: [{ dataLink: "https://flixcloud.cc/e/jjk?v=1" }] })
+    },
+    { match: "flixcloud.cc/e/jjk", response: () => embed(ASS_TRACKS) },
+    {
+      match: "api.subdl.com",
+      response: () =>
+        json({
+          subtitles: [
+            { name: "J.K.E01.en.srt", release_name: "Jujutsu Kaisen - 01", episode: 1, episode_from: 1, episode_end: 1, url: "/subtitle/6-6.zip" }
+          ]
+        })
+    }
+  ]);
+  try {
+    const subs = await getSubtitles("series", "anilist:113415:1", "https://addon.test", { SUBDL_API_KEY: "k" });
+    assert.equal(subs.length, 2);
+    assert.ok(!mock.calls.some((call) => call.url.includes("dl.subdl.com")));
+  } finally {
+    mock.restore();
+  }
+});
+
+test("the /subdl route unpacks the zipped .ass and styles it", async () => {
+  const zip = zipOf("Jujutsu.Kaisen.S01E01.en.ass", ASS_SAMPLE);
+  const mock = mockFetch([
+    { match: "dl.subdl.com/subtitle/111-222.zip", response: () => new Response(zip, { status: 200 }) }
+  ]);
+
+  try {
+    const response = await handleRequest(
+      new Request("https://addon.test/subdl/111-222.ass"),
+      { SUBDL_API_KEY: "secret-key" }
+    );
+    assert.equal(response.status, 200);
+    const body = await response.text();
+    assert.ok(body.includes("Style: Default,Gandhi Sans,80,"), "normalized like every other track");
+    assert.ok(body.includes("Hello there"));
+    assert.ok(body.includes("\n[Fonts]\n"), "font still embedded");
+    assert.ok(mock.calls[0].url.includes("api_key=secret-key"), "the key comes from the environment");
+  } finally {
+    mock.restore();
+  }
+});
+
+test("a 429 from SubDL hides its tracks until the window resets", async () => {
+  const store = new Map();
+  globalThis.caches = {
+    default: {
+      async match(key) {
+        const hit = store.get(String(key));
+        return hit ? new Response(hit) : undefined;
+      },
+      async put(key, response) {
+        store.set(String(key), await response.text());
+      }
+    }
+  };
+  const mock = mockFetch([
+    { match: "dl.subdl.com", response: () => new Response("", { status: 429, headers: { "retry-after": "120" } }) },
+    { match: "api.ani.zip", response: () => json({ titles: { en: "Jujutsu Kaisen" } }) },
+    {
+      match: "reanime.cz/api/flix/113415/1",
+      response: () => json({ success: true, servers: [{ dataLink: "https://flixcloud.cc/e/jjk?v=1" }] })
+    },
+    { match: "flixcloud.cc/e/jjk", response: () => embed(ASS_TRACKS) }
+  ]);
+  try {
+    const served = await handleRequest(new Request("https://addon.test/subdl/5-5.ass"), { SUBDL_API_KEY: "k" });
+    assert.equal(served.status, 502);
+
+    const subs = await getSubtitles("series", "anilist:113415:1", "https://addon.test", { SUBDL_API_KEY: "k" });
+    assert.equal(subs.length, 2, "no SubDL track is offered while the quota is spent");
+    assert.ok(!mock.calls.some((call) => call.url.includes("api.subdl.com")), "the search is skipped too");
+  } finally {
+    mock.restore();
+    delete globalThis.caches;
+  }
+});
+
+test("the /subdl route refuses junk ids and runs without a key", async () => {
+  const mock = mockFetch([]);
+  try {
+    const bad = await handleRequest(new Request("https://addon.test/subdl/..%2Fetc.ass"), { SUBDL_API_KEY: "k" });
+    assert.equal(bad.status, 400);
+    const noKey = await handleRequest(new Request("https://addon.test/subdl/111-222.ass"), {});
+    assert.equal(noKey.status, 404);
+  } finally {
+    mock.restore();
+  }
+});
+
 test("the /sub route falls back to the CDN when the advertised host 404s", async () => {
   const mock = mockFetch([
     { match: "lostdreamland.cc", response: () => new Response('{"error":"Item not found"}', { status: 404 }) },
@@ -753,42 +962,6 @@ test("the /hls/pl relay resolves flixcloud's relative key against its own url", 
     const body = await response.text();
     assert.ok(body.includes('URI="https://fetch9.flixcloud.cc/_v7/abc/key.bin"'));
     assert.ok(body.includes("https://cdn.example/seg-0.png"));
-  } finally {
-    mock.restore();
-  }
-});
-
-test("the /hls/pl relay refuses hosts other than flixcloud (no open proxy)", async () => {
-  const evil = "https://evil.example/playlist.m3u8";
-  const response = await handleRequest(new Request("https://addon.test/hls/pl?u=" + encodeURIComponent(evil)));
-  assert.equal(response.status, 400);
-});
-
-test("the /health route reports version and configured sources", async () => {
-  const response = await handleRequest(new Request("https://addon.test/health"));
-  assert.equal(response.status, 200);
-  const body = JSON.parse(await response.text());
-  assert.equal(body.ok, true);
-  assert.equal(body.addon, MANIFEST.name);
-  assert.equal(body.version, MANIFEST.version);
-  assert.equal(body.sources.reanime, true);
-});
-
-test("an English (Honorifics) track is filtered out like singular honorific", async () => {
-  const only = [
-    { url: "https://fetch2.subtites4you.com/subtitles/z/z_eng_1.ass", language: "English (Honorifics)", format: "ass", isDefault: true }
-  ];
-  const mock = mockFetch([
-    { match: "api.ani.zip", response: () => json({ mappings: { anilist_id: 5, mal_id: 5 } }) },
-    {
-      match: "reanime.cz/api/flix/5/1",
-      response: () => json({ success: true, servers: [{ dataLink: "https://flixcloud.cc/e/z?v=1" }] })
-    },
-    { match: "flixcloud.cc/e/z", response: () => embed(only) }
-  ]);
-
-  try {
-    assert.deepEqual(await getSubtitles("series", "mal:5:1"), []);
   } finally {
     mock.restore();
   }

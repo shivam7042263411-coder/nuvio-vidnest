@@ -158,8 +158,7 @@ a group track to the Japanese audio.
 
 Reanime tracks come first: they are the ones matched to Reanime's own video, so
 the player still auto-picks the track that lines up. SubDL tracks are user
-uploads from other releases and are listed after them. SubtitleCat tracks are
-listed last.
+uploads from other releases and are listed after them.
 
 ### SubDL
 
@@ -188,12 +187,6 @@ dialogue-only upload with no `[Script Info]`/styles is repaired by supplying
 just those two sections; everything else is left as authored.
 
 Without the secret the source contributes nothing — no key, no extra request.
-
-### SubtitleCat
-
-A second source that needs no key at all: [SubtitleCat](https://www.subtitlecat.com) is searched by title (+ season/episode for series), the matching release page is opened, and its English `.srt` is taken. The file is served through `/sub/`, which converts SRT to ASS and applies the same fixed dialogue style and embedded font as every other track. It is labelled `SubtitleCat · English (<release>)` and listed after SubDL.
-
-Because it is a public HTML mirror, the release names and availability change without notice; a failed search simply contributes nothing and never takes Reanime or SubDL down with it.
 
 Other archives were checked, not assumed:
 
@@ -225,7 +218,7 @@ path like `/subdl/` so the key never reaches the player.
 
 - Reanime must carry the title. Nothing is returned for a show it does not host.
 - Only English tracks are returned. Reanime marks the canonical full track `default:true`; it is listed first.
-- Reanime tracks are `.ass`/`.ssa`; if an episode has only `.srt`, its default English track is converted to ASS. A file with no dialogue cues is never served. SubDL uploads are `.ass`/`.ssa` only; SubtitleCat `.srt` releases are converted to ASS by `/sub/` before serving.
+- Reanime tracks are `.ass`/`.ssa`; if an episode has only `.srt`, its default English track is converted to ASS. A file with no dialogue cues is never served. SubDL uploads are still `.ass`/`.ssa` only.
 - SubDL rows named only `.zip` are not listed: checking them would cost one of the ~50 downloads per 8 hours that the host allows.
 - A small constant offset can still appear when Reanime's subtitle release differs from the video release you play (TV vs BluRay, different encode). Several English entries are returned when Reanime has them, so try the next one — the mismatched release is the cause, not the addon.
 - A multi-season show whose seasons Kitsu does not chain by sequel relations returns no tracks rather than another season's subtitles.
