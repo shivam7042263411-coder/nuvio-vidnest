@@ -80,7 +80,7 @@ function allowedSubHost(hostname) {
 
 export const MANIFEST = {
   id: "cz.reanime.subtitles",
-  version: "1.1.2",
+  version: "1.1.3",
   name: "Reanime.cz Subtitles",
   description:
     "ASS/SSA subtitles from Reanime.cz for anime episodes. Resolves Kitsu, MAL, AniList, AniDB, TMDB, TVDB and IMDb ids to Reanime's catalogue.",
@@ -525,7 +525,7 @@ const ASS_HEADER = "[Script Info]\nScriptType: v4.00+\nPlayResX: 1920\nPlayResY:
 const ASS_FORMAT =
   "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding";
 const ASS_STYLE =
-  "Style: Default,Gandhi Sans,80,&H00FFFFFF,&H000000FF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,4,0,2,10,10,60,1";
+  "Style: Default,Gandhi Sans,80,&H00FFFFFF,&H000000FF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,2,0,2,10,10,60,1";
 const ASS_EVENT_FORMAT = "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text";
 
 // Reanime ships a plain .srt for some specials (Undead Unluck Winter-hen is one)

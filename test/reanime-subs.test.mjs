@@ -367,10 +367,10 @@ test("normalizes dialogue to a fixed size and bottom position, leaving signs alo
   const out = normalizeAss(ASS_SAMPLE);
 
   const defaultStyle = out.split("\n").find((line) => line.startsWith("Style: Default,"));
-  // Gandhi Sans, 80px, white on a 4px black outline, bold, bottom-anchored.
+  // Gandhi Sans, 80px, white on a 2px black outline, bold, bottom-anchored.
   assert.equal(
     defaultStyle,
-    "Style: Default,Gandhi Sans,80,&H00FFFFFF,&H000000FF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,4,0,2,0,0,60,1"
+    "Style: Default,Gandhi Sans,80,&H00FFFFFF,&H000000FF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,2,0,2,0,0,60,1"
   );
 
   const opStyle = out.split("\n").find((line) => line.startsWith("Style: OP - ENG,"));
