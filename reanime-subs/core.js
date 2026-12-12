@@ -734,7 +734,7 @@ function looksLikeSrt(text) {
 
 // Some uploads are dialogue-only — no [Script Info], no styles — so the fixed
 // look would have nothing to rewrite. Supply the missing header, and only that.
-const ASS_HEADER = "[Script Info]\nScriptType: v4.00+\nPlayResX: 1920\nPlayResY: 1080\nWrapStyle: 0\n";
+const ASS_HEADER = "[Script Info]\nScriptType: v4.00+\nPlayResX: 1920\nPlayResY: 1080\nWrapStyle: 0\nScaledBorderAndShadow: yes\n";
 const ASS_FORMAT =
   "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding";
 const ASS_STYLE =
