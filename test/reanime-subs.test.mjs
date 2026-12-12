@@ -167,11 +167,14 @@ test("resolves a kitsu episode and returns only the English full-dialogue track"
 
   try {
     const subtitles = await getSubtitles("series", "kitsu:48671:1");
-    assert.equal(subtitles.length, 1);
+    assert.equal(subtitles.length, 2);
     assert.equal(subtitles[0].url, ASS_TRACKS[1].url);
     assert.equal(subtitles[0].lang, "en");
     assert.equal(subtitles[0].label, "Reanime · English (Dialogue)");
     assert.ok(/\.ass$/.test(subtitles[0].url));
+    // Second track is the dubtitle .srt fallback.
+    assert.equal(subtitles[1].url, ASS_TRACKS[4].url);
+    assert.equal(subtitles[1].label, "Reanime · English (Dubtitle(AI))");
 
     const flix = mock.calls.find((call) => call.url.includes("/api/flix/"));
     assert.ok(flix.url.includes("/api/flix/176496/1?mal=58567"));
@@ -195,7 +198,7 @@ test("uses an AniList id directly, without a mapping hop", async () => {
 
   try {
     const subtitles = await getSubtitles("anime", "anilist:21:1");
-    assert.equal(subtitles.length, 1);
+    assert.equal(subtitles.length, 2);
     assert.ok(!mock.calls.some((call) => call.url.includes("api.ani.zip")));
   } finally {
     mock.restore();
@@ -227,7 +230,7 @@ test("walks the Kitsu sequel chain for a TMDB season above 1", async () => {
 
   try {
     const subtitles = await getSubtitles("series", "tmdb:127532:2:1");
-    assert.equal(subtitles.length, 1);
+    assert.equal(subtitles.length, 2);
     assert.ok(mock.calls.some((call) => call.url.includes("/api/flix/176496/1?mal=58567")));
     assert.ok(mock.calls.some((call) => call.url.includes("filter%5Brole%5D=sequel")));
   } finally {
@@ -335,7 +338,7 @@ test("serves the manifest and the subtitle route", async () => {
 
     const response = await get("/subtitles/series/kitsu%3A48671%3A1.json");
     assert.equal(response.status, 200);
-    assert.equal(JSON.parse(response.body).subtitles.length, 1);
+    assert.equal(JSON.parse(response.body).subtitles.length, 2);
   } finally {
     await new Promise((resolve) => server.close(resolve));
     mock.restore();
@@ -534,7 +537,7 @@ test("reanime urls are served through the /sub proxy when an origin is known", a
 
   try {
     const subtitles = await getSubtitles("series", "kitsu:48671:1", "https://addon.test");
-    assert.equal(subtitles.length, 1);
+    assert.equal(subtitles.length, 2);
     assert.ok(subtitles[0].url.startsWith("https://addon.test/sub/"));
     assert.ok(subtitles[0].url.endsWith(".ass"));
     const encoded = subtitles[0].url.slice("https://addon.test/sub/".length, -".ass".length);

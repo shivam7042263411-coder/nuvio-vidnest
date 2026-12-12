@@ -399,19 +399,32 @@ async function reanimeTracks(anilistId, malId, episode) {
   // return nothing rather than a signs track that reads as "out of sync".
   const full = english.filter(isFullTrack);
   const ass = full.filter(isAss);
-  let chosen;
-  if (ass.length) {
-    chosen = ass;
-  } else {
-    // Some specials only ship .srt. The default track is the full dialogue one;
-    // dubtitles read the dub script against a sub stream, so skip them.
-    chosen = full.filter((track) => isSrt(track) && !/dubtitle/i.test(track.language));
-  }
   // Reanime flags the canonical full track default:true; put it first so the
   // player's auto-pick is the one that lines up. Return up to two English
   // full-dialogue tracks so the viewer has a backup if one is out of sync.
-  chosen.sort((a, b) => Number(b.isDefault) - Number(a.isDefault));
-  chosen = chosen.slice(0, 2);
+  let chosen;
+  if (ass.length) {
+    chosen = ass.sort((a, b) => Number(b.isDefault) - Number(a.isDefault)).slice(0, 2);
+    // If only one English dialogue .ass exists, add a dubtitle .srt as a second
+    // option. Dubtitles read the dub script against a sub stream, so they are a
+    // fallback choice, not the default — the label makes that clear.
+    if (chosen.length < 2) {
+      const dubtitle = full.find((track) => isSrt(track) && /dubtitle/i.test(track.language));
+      if (dubtitle) chosen.push(dubtitle);
+    }
+  } else {
+    // Some specials only ship .srt. The default track is the full dialogue one;
+    // dubtitles read the dub script against a sub stream, so skip them as primary.
+    chosen = full
+      .filter((track) => isSrt(track) && !/dubtitle/i.test(track.language))
+      .sort((a, b) => Number(b.isDefault) - Number(a.isDefault))
+      .slice(0, 1);
+    // If the only English .srt is a dubtitle, offer it as a last resort.
+    if (chosen.length < 1) {
+      const dubtitle = full.find((track) => isSrt(track) && /dubtitle/i.test(track.language));
+      if (dubtitle) chosen.push(dubtitle);
+    }
+  }
 
   return chosen.map((track) => ({
     url: track.url,
