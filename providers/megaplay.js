@@ -454,12 +454,14 @@ async function getStreams(rawId, mediaType, season, episode) {
       }
     }
 
-    // A Chinese anime (donghua) gets its English dub instead of Japanese.
-    var isChinese = false;
-    if (mediaType === "anime") {
-      var tmdb = await tmdbIdOf(rawId);
-      if (isPositiveInt(tmdb)) isChinese = await tmdbIsChinese(tmdb, mediaType);
-    }
+    // A Chinese anime (donghua) gets its English dub instead of Japanese. The
+    // check is not tied to the anime media type: catalogues also open one as a
+    // plain show, and a bare TMDB id makes the lookup free.
+    var parsedId = parseAnyId(rawId);
+    var chineseTmdb = parsedId && parsedId.source === "tmdb"
+      ? parsedId.value
+      : mediaType === "anime" ? await tmdbIdOf(rawId) : "";
+    var isChinese = isPositiveInt(chineseTmdb) && await tmdbIsChinese(chineseTmdb, mediaType);
 
     var episodeNumber = specialEpisode || episodeFromVideoId(rawId);
     if (!episodeNumber && isPositiveInt(episode) && Number(episode) > 0) episodeNumber = Number(episode);

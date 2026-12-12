@@ -606,6 +606,21 @@ async function getStreams(rawId, mediaType, season, episode) {
     if (isTv || rawEpisode > 0 || (isAnime && hasEpisode)) {
       var tvSeason = isPositiveInt(season) && Number(season) > 0 ? Number(season) : 1;
       var tvEpisode = hasEpisode ? Number(episode) : 1;
+      // A donghua opened as a plain show still plays the anime dub route: the
+      // tv route carries only some episodes and no English audio. Only titles
+      // with an anime mapping are checked, so ordinary shows cost no request.
+      if (isTv && !isAnime) {
+        var animeTarget = await resolveAnimeId(rawId, tmdbId);
+        if (animeTarget && (animeTarget.id || animeTarget.mal) && await tmdbIsChinese(tmdbId, type)) {
+          var animeNumber = await absoluteEpisode(rawId, season, episode, tmdbId);
+          var animePath = animeTarget.id
+            ? "/anime/" + animeTarget.id + "/" + animeNumber
+            : "/anime/mal/" + animeTarget.mal + "/" + animeNumber;
+          var dubbed = await pageStreams(animePath + "/dub", true, true, true);
+          if (!dubbed.length) dubbed = await pageStreams(animePath + "/sub", true, true, false);
+          if (dubbed.length) return dubbed;
+        }
+      }
       var tv = await pageStreams("/tv/" + tmdbId + "/" + tvSeason + "/" + tvEpisode, false, false);
       if (tv.length) return tv;
       log("tv " + tmdbId + " S" + tvSeason + "E" + tvEpisode + " -> no stream");

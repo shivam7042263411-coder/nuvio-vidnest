@@ -1,6 +1,6 @@
 {
   "name": "Direct MP4",
-  "version": "3.10.6",
+  "version": "3.10.7",
   "description": "Direct MP4 from VidLink and MovieBox, plus HLS from Vidly and MegaPlay. Movies and shows in 1080p/4K when available, best quality otherwise; English and Hindi audio; Japanese anime in the original audio, Chinese anime dubbed in English.",
   "scrapers": [
     {
@@ -48,7 +48,7 @@
       "id": "vidly",
       "name": "Vidly",
       "description": "Vidly (vidly.pro) — HLS movies and shows in 1080p/4K only, with English and Hindi audio, plus English and Hindi subtitles; Japanese anime in the original audio, Chinese anime in its English dub.",
-      "version": "3.10.2",
+      "version": "3.10.3",
       "supportedTypes": [
         "movie",
         "tv",
@@ -69,7 +69,7 @@
       "id": "megaplay",
       "name": "MegaPlay",
       "description": "MegaPlay — Japanese anime in the original audio and Chinese anime in its English dub, up to 1080p, with deep episode coverage (HLS).",
-      "version": "3.9.12",
+      "version": "3.9.13",
       "supportedTypes": [
         "movie",
         "tv",

@@ -463,6 +463,27 @@ test("labels a Chinese anime as English with English subtitles", async () => {
   }
 });
 
+// Catalogues that carry a donghua as a plain TV show never set the anime media
+// type, but it still needs the English dub rather than the original audio.
+test("plays the English dub for a donghua opened as a TV show", async () => {
+  const mock = mockFetch([
+    { match: "/3/tv/232230", response: () => json({ original_language: "zh" }) },
+    { match: "themoviedb_id=232230", response: () => json({ mappings: { mal_id: 49818 } }) },
+    { match: "/stream/mal/49818/1/dub", response: () => page(171665) },
+    { match: "/stream/getSources", response: () => sources("https://cdn.example/anime/winter/master.m3u8") },
+    { match: "master.m3u8", response: () => new Response(master, { status: 200 }) }
+  ]);
+
+  try {
+    const streams = await getStreams(232230, "tv", 1, 1);
+    assert.equal(streams.length, 1);
+    assert.equal(streams[0].language, "English");
+    assert.ok(mock.calls.some((call) => call.url.includes("/stream/mal/49818/1/dub")));
+  } finally {
+    mock.restore();
+  }
+});
+
 // A Chinese anime without a dub for the episode still plays its subbed
 // original audio instead of returning an empty row.
 test("falls back to the sub stream when a Chinese anime has no dub", async () => {

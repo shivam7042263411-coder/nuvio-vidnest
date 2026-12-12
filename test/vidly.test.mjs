@@ -614,3 +614,28 @@ test("falls back to the sub route when a Chinese anime has no dub", async () => 
     mock.restore();
   }
 });
+
+// Catalogues that carry a donghua as a plain TV show never set the anime media
+// type, but it still needs the English dub: Vidly's tv route has no dub and
+// carries only some episodes.
+test("plays the English dub for a donghua opened as a TV show", async () => {
+  const mock = mockFetch([
+    { match: "/3/tv/232230", response: () => json({ original_language: "zh" }) },
+    { match: "themoviedb_id=232230", response: () => json({ mappings: { anilist_id: 88888 } }) },
+    {
+      match: "/anime/88888/2/dub",
+      response: () => page(payload([{ url: ANIME_URL, type: "hls", quality: "1080p", subtitles: [] }]))
+    },
+    { match: "hikari.streamrip.fun", response: () => masterWithAudio(1080, ["English", "Chinese"]) }
+  ]);
+
+  try {
+    const streams = await getStreams(232230, "tv", 1, 2);
+    assert.equal(streams.length, 1);
+    assert.equal(streams[0].language, "English");
+    assert.ok(mock.calls.some((call) => call.url.includes("/anime/88888/2/dub")));
+    assert.ok(!mock.calls.some((call) => call.url.includes("/tv/232230/1/2")));
+  } finally {
+    mock.restore();
+  }
+});
