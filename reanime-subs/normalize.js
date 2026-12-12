@@ -37,7 +37,12 @@ export const DIALOGUE_STYLE = {
   BorderStyle: "1",
   Outline: "4",
   Shadow: "0",
-  Spacing: "0"
+  Spacing: "0",
+  // Full-width bottom-centred dialogue: no left/right padding, vertical
+  // margin set separately to marginPx. Per-line event margins are also
+  // overridden below so a release can't push dialogue off-grid.
+  MarginL: "0",
+  MarginR: "0"
 };
 
 // Sign / OP / ED / on-screen-text styles are left alone: they are pinned to
@@ -205,6 +210,14 @@ export function normalizeAss(text, geometry = GEOMETRY) {
         const body = fields.slice(textAt).join(",");
         // Drawings and sign styles keep their own position.
         if (!isDialogueStyle(fields[styleAt]) || /\\p[1-9]/.test(body)) continue;
+        // Override per-line margins so a release can't push dialogue away from
+        // the fixed position (event margins beat style margins in libass).
+        const marginLAt = format.findIndex((f) => f.trim().toLowerCase() === "marginl");
+        const marginRAt = format.findIndex((f) => f.trim().toLowerCase() === "marginr");
+        const marginVAt = format.findIndex((f) => f.trim().toLowerCase() === "marginv");
+        if (marginLAt >= 0 && marginLAt < fields.length) fields[marginLAt] = "0";
+        if (marginRAt >= 0 && marginRAt < fields.length) fields[marginRAt] = "0";
+        if (marginVAt >= 0 && marginVAt < fields.length) fields[marginVAt] = String(marginPx);
         lines[i] = "Dialogue: " + fields.slice(0, textAt).join(",") + "," + stripGeometry(body);
       }
       continue;

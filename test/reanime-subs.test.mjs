@@ -370,7 +370,7 @@ test("normalizes dialogue to a fixed size and bottom position, leaving signs alo
   // Gandhi Sans, 80px, white on a 4px black outline, bold, bottom-anchored.
   assert.equal(
     defaultStyle,
-    "Style: Default,Gandhi Sans,80,&H00FFFFFF,&H000000FF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,4,0,2,10,10,60,1"
+    "Style: Default,Gandhi Sans,80,&H00FFFFFF,&H000000FF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,4,0,2,0,0,60,1"
   );
 
   const opStyle = out.split("\n").find((line) => line.startsWith("Style: OP - ENG,"));
@@ -528,8 +528,8 @@ test("the /sub route converts an upstream .srt and still applies the fixed style
     const body = await response.text();
     assert.ok(body.includes("[Script Info]"));
     assert.ok(body.includes("Style: Default,Gandhi Sans,80,"));
-    assert.ok(body.includes("Dialogue: 0,0:00:03.00,0:00:04.50,Default,,0,0,0,,{\\i1}Hello there{\\i0}"));
-    assert.ok(body.includes("Dialogue: 0,0:00:05.00,0:00:06.00,Default,,0,0,0,,General Kenobi"));
+    assert.ok(body.includes("Dialogue: 0,0:00:03.00,0:00:04.50,Default,,0,0,60,,{\\i1}Hello there{\\i0}"));
+    assert.ok(body.includes("Dialogue: 0,0:00:05.00,0:00:06.00,Default,,0,0,60,,General Kenobi"));
     assert.ok(!body.includes("\\an8"), "an SRT position tag must not pin a line");
     assert.ok(body.includes("\n[Fonts]\nfontname: " + FONT_NAME + "\n"), "the font ships with the track");
   } finally {
