@@ -1,7 +1,7 @@
 {
   "name": "Direct MP4",
-  "version": "3.10.8",
-  "description": "Direct MP4 from VidLink and MovieBox, plus HLS from Vidly and MegaPlay. Movies and shows in 1080p/4K when available, best quality otherwise; English and Hindi audio; Japanese anime in the original audio, Chinese anime dubbed in English.",
+  "version": "3.10.9",
+  "description": "Direct MP4 from VidLink and MovieBox, plus HLS from Vidly, MegaPlay and Reanime. Movies and shows in 1080p/4K when available, best quality otherwise; English and Hindi audio; Japanese anime in the original audio, Chinese anime in English sub and dub.",
   "scrapers": [
     {
       "id": "vidlink",
@@ -76,6 +76,26 @@
         "anime"
       ],
       "filename": "providers/megaplay.js",
+      "enabled": true,
+      "formats": [
+        "hls"
+      ],
+      "contentLanguage": [
+        "ja",
+        "en"
+      ]
+    },
+    {
+      "id": "reanime",
+      "name": "Reanime",
+      "description": "Reanime (reanime.cz) — sub-only 1080p HLS for Japanese anime; Chinese anime (donghua) get both English sub and English dub. English full-dialogue ASS/SSA subtitles at fixed position and size.",
+      "version": "1.1.4",
+      "supportedTypes": [
+        "movie",
+        "tv",
+        "anime"
+      ],
+      "filename": "providers/reanime.js",
       "enabled": true,
       "formats": [
         "hls"
