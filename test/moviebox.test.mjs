@@ -162,6 +162,29 @@ test("treats a non-anime TV id with season=null and episode as a series request"
   }
 });
 
+// "show"/"other" are Nuvio's alternative names for a show; the request must
+// not fall through to the movie search.
+test("treats a show media type as a series", async () => {
+  const original = globalThis.fetch;
+  const seen = [];
+  globalThis.fetch = seriesFetch({
+    tmdbId: 1396,
+    name: "Breaking Bad",
+    year: "2008",
+    subjects: [{ subjectId: "333", title: "Breaking Bad", subjectType: 2, hasResource: true }],
+    heights: [1080],
+    seen
+  });
+
+  try {
+    const { getStreams } = require("../providers/moviebox.js");
+    const streams = await getStreams(1396, "show", 1, 1);
+    assert.equal(streams.length, 1);
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
 test("plays an anime series episode through the H5 API with Japanese audio", async () => {
   const original = globalThis.fetch;
   const seen = [];

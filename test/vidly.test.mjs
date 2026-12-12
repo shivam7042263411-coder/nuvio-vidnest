@@ -450,6 +450,21 @@ test("hides a stream whose only quality is below 1080p", async () => {
   }
 });
 
+// A CDN block page is not HLS; handing it to the player leaves it stuck on
+// "starting stream".
+test("hides a source whose master is an HTML page", async () => {
+  const mock = mockFetch([
+    { match: "/movie/550", response: () => page(payload([{ url: MOVIE_URL, type: "hls", quality: "1080p" }])) },
+    { match: "img.rousav.tech", response: () => new Response("<html>blocked</html>", { status: 200 }) }
+  ]);
+
+  try {
+    assert.deepEqual(await getStreams(550, "movie"), []);
+  } finally {
+    mock.restore();
+  }
+});
+
 // TMDB keeps a special in the parent show's season 0, but AniList gives the
 // special its own entry. The provider must resolve that entry; the parent's
 // anime id would play episode 1 of the main show instead.

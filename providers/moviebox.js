@@ -7602,7 +7602,9 @@ var CryptoJS = (function () { var module = { exports: {} }; var exports = module
     // Nuvio tags anime with the "anime" media type. It is a series when the app
     // (or the video id) carries an episode number, and a film otherwise.
     var hasEpisode = hasEpisodeNumber || episodeFromVideoId(idText) > 0;
-    var isTv = mediaType === "tv" || mediaType === "series" || (mediaType === "anime" && hasEpisode);
+    // "series"/"show"/"other" are Nuvio's other names for a show.
+    var isTv = mediaType === "tv" || mediaType === "series" || mediaType === "show" ||
+      mediaType === "other" || (mediaType === "anime" && hasEpisode);
     // MovieBox's episode index is the show's season list; season 0 is not
     // addressable and falls back to episode 1, so specials are left empty.
     if (hasSeason && Number(season) === 0) {

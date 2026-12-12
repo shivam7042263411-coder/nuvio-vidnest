@@ -182,6 +182,24 @@ test("returns nothing when the payload carries no encrypted sources", async () =
   }
 });
 
+test("drops a stream whose master is not HLS", async () => {
+  const mock = mockFetch([
+    { match: "arm.haglund.dev", response: () => json({ myanimelist: 21, themoviedb: 37854 }) },
+    { match: "/stream/mal/21/1000/sub", response: () => page(38373) },
+    {
+      match: "/stream/getSources",
+      response: () => sources("https://cdn.example/anime/hash/master.m3u8")
+    },
+    { match: "master.m3u8", response: () => html("<html>blocked</html>") }
+  ]);
+
+  try {
+    assert.deepEqual(await getStreams("kitsu:12:1000", "tv", 1, 1000), []);
+  } finally {
+    mock.restore();
+  }
+});
+
 test("fails over to the alternate server when the primary host is down", async () => {
   const mock = mockFetch([
     { match: "/stream/mal/21/1000/sub", response: () => page(38373) },

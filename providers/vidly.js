@@ -426,9 +426,11 @@ async function streamsOf(payload, isAnime, isChinese, isDub) {
   var seen = {};
   for (var i = 0; i < entries.length; i++) {
     var entry = entries[i];
-    if (!entry || !entry.url || seen[entry.url]) continue;
+    if (!entry || !entry.url || !/^https?:\/\//i.test(String(entry.url)) || seen[entry.url]) continue;
     seen[entry.url] = true;
     var master = await masterOf(String(entry.url));
+    // A CDN error page is not HLS; the player would sit on "starting stream".
+    if (master && master.indexOf("#EXTM3U") === -1) continue;
     var height = heightOf(master);
     var label = height ? qualityLabel(height) : declaredLabel(entry.quality);
     out.push({

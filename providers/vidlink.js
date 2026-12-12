@@ -357,6 +357,14 @@ function playbackHeaders(source) {
   return headers;
 }
 
+// An aggregator page (e.g. fzmovies `...-hmp4.htm`) is HTML, not media; giving
+// it to the player leaves it stuck on "starting stream".
+function isPlayableUrl(url) {
+  var value = String(url || "").trim();
+  if (!/^https?:\/\//i.test(value)) return false;
+  return !/\.(?:html?|php|aspx?|jsp|cgi)\b/i.test(value);
+}
+
 // One entry per declared quality, keeping 1080p and 4K when the source has
 // them. When it only has SD/HD, the best available quality is used instead:
 // returning nothing made a whole title look like "no sources".
@@ -367,7 +375,7 @@ function selectStreams(stream, subtitles, isChinese) {
   var entries = [];
   Object.keys(qualities).forEach(function (key) {
     var entry = qualities[key];
-    if (!entry || !entry.url) return;
+    if (!entry || !entry.url || !isPlayableUrl(entry.url)) return;
     var height = parseInt(key, 10);
     entries.push({
       height: isNaN(height) ? 0 : height,
@@ -440,8 +448,9 @@ async function getStreams(tmdbId, mediaType, season, episode) {
     // every anime tracker id (kitsu/mal/anilist/anidb), even when it resolved
     // a TMDB id first. A series request with no season is that convention.
     var absoluteStyle = hasEpisode && !isPositiveInt(season);
-    var isSeries = mediaType === "tv" || mediaType === "series" || rawEpisode > 0 ||
-      (mediaType === "anime" && hasEpisode);
+    // "series"/"show"/"other" are Nuvio's other names for a show.
+    var isSeries = mediaType === "tv" || mediaType === "series" || mediaType === "show" ||
+      mediaType === "other" || rawEpisode > 0 || (mediaType === "anime" && hasEpisode);
     if (isSeries && !hasEpisode && rawEpisode <= 0) return [];
     var kind = isSeries ? "tv" : "movie";
 

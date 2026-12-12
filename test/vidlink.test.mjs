@@ -136,6 +136,23 @@ test("falls back to the best quality when there is no 1080p or 4K", async () => 
   }
 });
 
+test("drops an aggregator page that is not a media file", async () => {
+  const mock = mockFetch([
+    enc,
+    {
+      match: "/movie/HASH123",
+      response: () =>
+        json(payload({ 720: quality("https://www.fzmovies.net/movie-Fight Club--hmp4.htm-h265") }))
+    }
+  ]);
+
+  try {
+    assert.deepEqual(await getStreams(550, "movie"), []);
+  } finally {
+    mock.restore();
+  }
+});
+
 test("keeps 4K and 1080p while dropping lower qualities", async () => {
   const mock = mockFetch([
     enc,
@@ -169,6 +186,23 @@ test("builds the TV path with season and episode", async () => {
 
   try {
     const streams = await getStreams(1396, "tv", 2, 5);
+    assert.equal(streams.length, 1);
+    assert.ok(mock.calls.some((call) => call.url.includes("/tv/HASH123/2/5")));
+  } finally {
+    mock.restore();
+  }
+});
+
+// "show"/"other" are Nuvio's alternative names for a show; the request must
+// take the TV path, not the movie one.
+test("treats a show media type as a series", async () => {
+  const mock = mockFetch([
+    enc,
+    { match: "/tv/HASH123/2/5", response: () => json(payload({ 1080: quality("https://cdn/ep.mp4") })) }
+  ]);
+
+  try {
+    const streams = await getStreams(1396, "show", 2, 5);
     assert.equal(streams.length, 1);
     assert.ok(mock.calls.some((call) => call.url.includes("/tv/HASH123/2/5")));
   } finally {

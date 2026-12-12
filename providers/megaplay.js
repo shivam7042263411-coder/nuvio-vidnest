@@ -503,6 +503,12 @@ async function getStreams(rawId, mediaType, season, episode) {
         if (master) playable = mirrors[m];
       }
     }
+    // An unreadable or non-HLS master would stall the player on "starting
+    // stream", so it is not offered at all.
+    if (!master || master.indexOf("#EXTM3U") === -1) {
+      log("mal:" + malId + " ep" + episodeNumber + " -> unreadable master");
+      return [];
+    }
     var label = qualityLabel(heightOf(master));
     log("mal:" + malId + " ep" + episodeNumber + " -> " + label);
     return [{
