@@ -163,8 +163,16 @@ function stripGeometry(text) {
 export function normalizeAss(text, geometry = GEOMETRY) {
   if (!text) return text;
   const resY = Number((/^PlayResY:\s*(\d+)/mi.exec(text) || [])[1]) || 1080;
+  const resX = Number((/^PlayResX:\s*(\d+)/mi.exec(text) || [])[1]) || 1920;
+  const aspect = resX / resY;
+  // Wide/cinema content (scope > 1.85): push dialogue closer to the bottom edge
+  // so it doesn't float too high above the player's black bars.
+  const wideRatio = aspect > 1.85;
   const fontPx = Math.max(1, Math.round(geometry.fontRatio * resY));
-  const marginPx = Math.max(0, Math.round(geometry.marginRatio * resY));
+  // Base 60px @1080; for wide content use ~20px @1080 equivalent (scaled by resY).
+  const baseMarginRatio = geometry.marginRatio;
+  const wideMarginRatio = 20 / 1080;
+  const marginPx = Math.max(0, Math.round((wideRatio ? wideMarginRatio : baseMarginRatio) * resY));
 
   const lines = String(text).split(/\r?\n/);
   let section = "";
