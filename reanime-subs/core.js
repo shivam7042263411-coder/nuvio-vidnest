@@ -399,16 +399,19 @@ async function reanimeTracks(anilistId, malId, episode) {
   // return nothing rather than a signs track that reads as "out of sync".
   const full = english.filter(isFullTrack);
   const ass = full.filter(isAss);
-  let chosen = ass;
-  if (!ass.length) {
+  let chosen;
+  if (ass.length) {
+    chosen = ass;
+  } else {
     // Some specials only ship .srt. The default track is the full dialogue one;
     // dubtitles read the dub script against a sub stream, so skip them.
-    const srt = full.filter((track) => isSrt(track) && !/dubtitle/i.test(track.language));
-    if (srt.length) chosen = [srt.find((track) => track.isDefault) || srt[0]];
+    chosen = full.filter((track) => isSrt(track) && !/dubtitle/i.test(track.language));
   }
   // Reanime flags the canonical full track default:true; put it first so the
-  // player's auto-pick is the one that lines up.
+  // player's auto-pick is the one that lines up. Return up to two English
+  // full-dialogue tracks so the viewer has a backup if one is out of sync.
   chosen.sort((a, b) => Number(b.isDefault) - Number(a.isDefault));
+  chosen = chosen.slice(0, 2);
 
   return chosen.map((track) => ({
     url: track.url,
