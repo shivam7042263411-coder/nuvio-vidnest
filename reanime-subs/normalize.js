@@ -19,7 +19,11 @@
 
 export const GEOMETRY = {
   fontRatio: 80 / 1080,
-  marginRatio: 60 / 1080
+  marginRatio: 60 / 1080,
+  // Outline thickness scales with canvas height so it looks the same
+  // whether the source is 360p (native .ass) or 1080p (SRT-converted dubtitle).
+  // 4px at 1080p → ~1.33px at 360p, matching the release's relative thickness.
+  outlineRatio: 4 / 1080
 };
 
 // Dialogue look applied to every stream; `null` keeps what the release shipped.
@@ -35,12 +39,13 @@ export const DIALOGUE_STYLE = {
   OutlineColour: "&H00000000",
   BackColour: "&H80000000",
   BorderStyle: "1",
-  Outline: "4",
   Shadow: "0",
   Spacing: "0",
   // Full-width bottom-centred dialogue: no left/right padding, vertical
   // margin set separately to marginPx. Per-line event margins are also
   // overridden below so a release can't push dialogue off-grid.
+  // Outline is computed dynamically in normalizeAss() from GEOMETRY.outlineRatio
+  // so it scales with canvas height (4px at 1080p, ~1px at 360p).
   MarginL: "0",
   MarginR: "0"
 };
@@ -164,6 +169,7 @@ export function normalizeAss(text, geometry = GEOMETRY) {
   const resY = Number((/^PlayResY:\s*(\d+)/mi.exec(text) || [])[1]) || 1080;
   const fontPx = Math.max(1, Math.round(geometry.fontRatio * resY));
   const marginPx = Math.max(0, Math.round(geometry.marginRatio * resY));
+  const outlinePx = Math.max(1, Math.round(geometry.outlineRatio * resY));
 
   const lines = String(text).split(/\r?\n/);
   let section = "";
@@ -192,6 +198,7 @@ export function normalizeAss(text, geometry = GEOMETRY) {
         apply("Fontsize", fontPx);
         apply("Alignment", "2");
         apply("MarginV", marginPx);
+        apply("Outline", outlinePx);
         Object.keys(DIALOGUE_STYLE).forEach((name) => apply(name, DIALOGUE_STYLE[name]));
         lines[i] = "Style: " + fields.join(",");
       }
