@@ -71,7 +71,7 @@ const SUB_TIMEOUT_MS = 15000;
 // known subtitle hosts: an open proxy would let anyone route arbitrary traffic
 // through the Worker. Add a provider's host here (subdomains are covered) and
 // redeploy — no other change is needed, /sub/ normalizes any of them.
-const SUBTITLE_HOSTS = ["subtites4you.com", "lostdreamland.cc"];
+const SUBTITLE_HOSTS = ["subtites4you.com", "lostdreamland.cc", "subtitlecat.com"];
 
 function allowedSubHost(hostname) {
   const host = String(hostname || "").toLowerCase();
@@ -198,8 +198,7 @@ async function mapIds(source, value) {
         anilist: Number(mappings.anilist_id),
         mal: Number(mappings.mal_id) || 0,
         kitsu: Number(mappings.kitsu_id) || 0,
-        episodes: (body && body.episodes) || {},
-        titles: titlesFrom(body)
+        episodes: (body && body.episodes) || {}
       };
     }
   } catch (e) {}
