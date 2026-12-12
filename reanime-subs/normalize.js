@@ -35,7 +35,7 @@ export const DIALOGUE_STYLE = {
   OutlineColour: "&H00000000",
   BackColour: "&H80000000",
   BorderStyle: "1",
-  Outline: "4",
+  Outline: "2",
   Shadow: "0",
   Spacing: "0",
   // Full-width bottom-centred dialogue: no left/right padding, vertical

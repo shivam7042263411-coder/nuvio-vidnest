@@ -574,7 +574,7 @@ function subtitleEntry(row) {
     };
 }
 
-function subtitleList(raw) {
+function subtitleList(raw, isDub) {
     var full = [];
     var signs = [];
     var seen = {};
@@ -585,6 +585,20 @@ function subtitleList(raw) {
         (entry.full ? full : signs).push(entry);
     }
     var chosen = full.length ? full : signs;
+    // For dub streams, also include dubtitle tracks (English subtitles matching the dub)
+    if (isDub) {
+        var dubtitles = [];
+        for (var i = 0; i < raw.length && i < 200; i++) {
+            var entry = subtitleEntry(raw[i] || {});
+            if (!entry || seen[entry.url]) continue;
+            if (/dubtitle/i.test(entry.name)) {
+                dubtitles.push(entry);
+                seen[entry.url] = true;
+            }
+        }
+        // Prefer dubtitles for dub, then full dialogue, then signs
+        chosen = dubtitles.length ? dubtitles : chosen;
+    }
     if (chosen.length > MAX_SUBTITLES) chosen = chosen.slice(0, MAX_SUBTITLES);
     chosen.sort(function (a, b) {
         return (b.isDefault ? 1 : 0) - (a.isDefault ? 1 : 0);
@@ -670,7 +684,7 @@ async function buildStream(link, serverName, showTitle, episodeLabel, isDub) {
         language: lang,
         type: "hls",
         headers: { Referer: "https://flixcloud.cc/", "User-Agent": UA },
-        subtitles: subtitleList(source.subtitles)
+        subtitles: subtitleList(source.subtitles, isDub)
     };
 }
 
