@@ -421,7 +421,7 @@ test("labels a Chinese anime as English with English subtitles", async () => {
   const mock = mockFetch([
     { match: "/3/tv/232230", response: () => json({ original_language: "zh" }) },
     { match: "themoviedb_id=232230", response: () => json({ mappings: { mal_id: 49818 } }) },
-    { match: "/stream/mal/49818/1/sub", response: () => page(171665) },
+    { match: "/stream/mal/49818/1/dub", response: () => page(171665) },
     {
       match: "/stream/getSources",
       response: () =>
@@ -439,6 +439,36 @@ test("labels a Chinese anime as English with English subtitles", async () => {
     assert.equal(stream.language, "English");
     assert.deepEqual(stream.subtitles.map((s) => s.language), ["en"]);
     assert.ok(mock.calls.some((call) => call.url.includes("/3/tv/232230")));
+    assert.ok(mock.calls.some((call) => call.url.includes("/stream/mal/49818/1/dub")));
+  } finally {
+    mock.restore();
+  }
+});
+
+// A Chinese anime without a dub for the episode still plays its subbed
+// original audio instead of returning an empty row.
+test("falls back to the sub stream when a Chinese anime has no dub", async () => {
+  const mock = mockFetch([
+    { match: "/3/tv/232230", response: () => json({ original_language: "zh" }) },
+    { match: "themoviedb_id=232230", response: () => json({ mappings: { mal_id: 49818 } }) },
+    { match: "/stream/mal/49818/1/dub", response: () => html("<html>no player</html>") },
+    { match: "/stream/mal/49818/1/sub", response: () => page(171665) },
+    {
+      match: "/stream/getSources",
+      response: () =>
+        sources("https://cdn.example/anime/winter/master.m3u8", [
+          { file: "https://cdn.subs/eng.vtt", label: "English", kind: "captions" }
+        ])
+    },
+    { match: "master.m3u8", response: () => new Response(master, { status: 200 }) }
+  ]);
+
+  try {
+    const streams = await getStreams(232230, "anime", 1, 1);
+    assert.equal(streams.length, 1);
+    assert.equal(streams[0].language, "Original");
+    assert.match(streams[0].name, /\(Sub\)/);
+    assert.ok(mock.calls.some((call) => call.url.includes("/stream/mal/49818/1/dub")));
     assert.ok(mock.calls.some((call) => call.url.includes("/stream/mal/49818/1/sub")));
   } finally {
     mock.restore();

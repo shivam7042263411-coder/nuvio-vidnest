@@ -465,8 +465,15 @@ async function getStreams(rawId, mediaType, season, episode) {
     if (!episodeNumber && isPositiveInt(episode) && Number(episode) > 0) episodeNumber = Number(episode);
     if (!episodeNumber) episodeNumber = 1;
 
-    var page = await request(MEGAPLAY_ORIGIN + "/stream/mal/" + malId + "/" + episodeNumber + "/sub", API_HEADERS);
+    var dubbed = isChinese;
+    var page = await request(MEGAPLAY_ORIGIN + "/stream/mal/" + malId + "/" + episodeNumber + (dubbed ? "/dub" : "/sub"), API_HEADERS);
     var fileId = /data-id="(\d+)"/.exec(page);
+    if (!fileId && dubbed) {
+      // No dub for this episode: the subbed Chinese audio beats nothing.
+      dubbed = false;
+      page = await request(MEGAPLAY_ORIGIN + "/stream/mal/" + malId + "/" + episodeNumber + "/sub", API_HEADERS);
+      fileId = /data-id="(\d+)"/.exec(page);
+    }
     if (!fileId) {
       log("mal:" + malId + " ep" + episodeNumber + " -> no file");
       return [];
@@ -499,11 +506,11 @@ async function getStreams(rawId, mediaType, season, episode) {
     var label = qualityLabel(heightOf(master));
     log("mal:" + malId + " ep" + episodeNumber + " -> " + label);
     return [{
-      name: "MegaPlay • " + label + " (Sub)",
+      name: "MegaPlay • " + label + (dubbed ? " (Dub)" : " (Sub)"),
       title: "MegaPlay • " + label + " • HLS",
       url: playable,
       quality: label,
-      language: isChinese ? "English" : "Japanese",
+      language: dubbed ? "English" : (isChinese ? "Original" : "Japanese"),
       type: "hls",
       provider: "MegaPlay",
       headers: STREAM_HEADERS,

@@ -532,7 +532,7 @@ test("offers English dub and English subtitles for a Chinese anime", async () =>
     { match: "arm.haglund.dev", response: () => json({ anilist: 88888, myanimelist: 88888, themoviedb: 232230 }) },
     { match: "/3/tv/232230", response: () => json({ original_language: "zh" }) },
     {
-      match: "/anime/88888/1/sub",
+      match: "/anime/88888/1/dub",
       response: () =>
         page(
           payload([
@@ -555,6 +555,31 @@ test("offers English dub and English subtitles for a Chinese anime", async () =>
     assert.equal(stream.language, "English");
     assert.deepEqual(stream.subtitles.map((s) => s.language), ["en"]);
     assert.ok(mock.calls.some((call) => call.url.includes("/3/tv/232230")));
+    assert.ok(mock.calls.some((call) => call.url.includes("/anime/88888/1/dub")));
+  } finally {
+    mock.restore();
+  }
+});
+
+// Chinese anime without a dub for the episode must still play its subbed
+// original audio rather than returning an empty row.
+test("falls back to the sub route when a Chinese anime has no dub", async () => {
+  const mock = mockFetch([
+    { match: "arm.haglund.dev", response: () => json({ anilist: 88888, myanimelist: 88888, themoviedb: 232230 }) },
+    { match: "/3/tv/232230", response: () => json({ original_language: "zh" }) },
+    { match: "/anime/88888/1/dub", response: () => html("<html>no payload</html>") },
+    {
+      match: "/anime/88888/1/sub",
+      response: () => page(payload([{ url: ANIME_URL, type: "hls", quality: "1080p", subtitles: [] }]))
+    },
+    { match: "hikari.streamrip.fun", response: () => masterWithAudio(1080, ["English", "Chinese"]) }
+  ]);
+
+  try {
+    const streams = await getStreams("kitsu:99999:1", "anime", null, 1);
+    assert.equal(streams.length, 1);
+    assert.equal(streams[0].language, "English");
+    assert.ok(mock.calls.some((call) => call.url.includes("/anime/88888/1/dub")));
     assert.ok(mock.calls.some((call) => call.url.includes("/anime/88888/1/sub")));
   } finally {
     mock.restore();
