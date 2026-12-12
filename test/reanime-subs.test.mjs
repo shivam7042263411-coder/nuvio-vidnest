@@ -1026,8 +1026,6 @@ test("the /health route reports version and configured sources", async () => {
   assert.equal(body.addon, MANIFEST.name);
   assert.equal(body.version, MANIFEST.version);
   assert.equal(body.sources.reanime, true);
-  assert.equal(body.sources.subtitlecat, true);
-  assert.equal(body.sources.subdl, false, "no SUBDL_API_KEY configured in tests");
 });
 
 test("an English (Honorifics) track is filtered out like singular honorific", async () => {
@@ -1045,69 +1043,6 @@ test("an English (Honorifics) track is filtered out like singular honorific", as
 
   try {
     assert.deepEqual(await getSubtitles("series", "mal:5:1"), []);
-  } finally {
-    mock.restore();
-  }
-});
-
-test("lists a SubtitleCat English .srt as a SubtitleCat track served through /sub/", async () => {
-  const searchHtml = [
-    '<table>',
-    '<tr><td><a href="subs/99/Test Show S01E01 1080p.html">Test Show S01E01 1080p (translated from English) Size 20 KB Downloads 5 Languages 5 languages</a></td></tr>',
-    '</table>'
-  ].join("");
-  const pageHtml = [
-    '<html>',
-    '<a href="/subs/99/Test Show S01E01 1080p-en.srt">Download</a>',
-    '</html>'
-  ].join("");
-  const srtUrl = "https://www.subtitlecat.com/subs/99/Test Show S01E01 1080p-en.srt";
-  const mock = mockFetch([
-    { match: "api.ani.zip", response: () => json({ mappings: { anilist_id: 5, mal_id: 5 }, titles: { en: "Test Show" } }) },
-    {
-      match: "reanime.cz/api/flix/5/1",
-      response: () => json({ success: true, servers: [] })
-    },
-    { match: "www.subtitlecat.com/index.php?search=", response: () => new Response(searchHtml, { status: 200 }) },
-    { match: "www.subtitlecat.com/subs/99/Test Show S01E01 1080p.html", response: () => new Response(pageHtml, { status: 200 }) },
-    { match: srtUrl, response: () => new Response(SRT_SAMPLE, { status: 200 }) }
-  ]);
-
-  try {
-    const subtitles = await getSubtitles("series", "mal:5:1", "https://addon.test");
-    const cat = subtitles.find((track) => track.label.startsWith("SubtitleCat ·"));
-    assert.ok(cat, "expected a SubtitleCat track");
-    assert.equal(cat.lang, "en");
-    assert.ok(cat.url.startsWith("https://addon.test/sub/"));
-    assert.ok(cat.url.endsWith(".ass"));
-    const encoded = cat.url.slice("https://addon.test/sub/".length, -".ass".length);
-    assert.equal(decodeURIComponent(encoded), srtUrl);
-    // subtitlecat track is served after reanime (none here) and subdl (no key).
-    assert.ok(subtitles.every((track) => track.label.startsWith("Reanime ·") || track.label.startsWith("SubtitleCat ·")));
-  } finally {
-    mock.restore();
-  }
-});
-
-test("never serves a SubtitleCat track for the wrong season/episode", async () => {
-  // Search returns only S02E09, but we asked for S01E01: nothing may be served.
-  const searchHtml = [
-    '<table>',
-    '<tr><td><a href="subs/88/Test Show S02E09 1080p.html">Test Show S02E09 1080p (translated from English) Size 20 KB Downloads 5 Languages 5 languages</a></td></tr>',
-    '</table>'
-  ].join("");
-  const mock = mockFetch([
-    { match: "api.ani.zip", response: () => json({ mappings: { anilist_id: 5, mal_id: 5 }, titles: { en: "Test Show" } }) },
-    {
-      match: "reanime.cz/api/flix/5/1",
-      response: () => json({ success: true, servers: [] })
-    },
-    { match: "www.subtitlecat.com/index.php?search=", response: () => new Response(searchHtml, { status: 200 }) }
-  ]);
-
-  try {
-    const subtitles = await getSubtitles("series", "mal:5:1:1", "https://addon.test");
-    assert.ok(!subtitles.some((track) => track.label.startsWith("SubtitleCat ·")), "wrong-episode SubtitleCat track must not be served");
   } finally {
     mock.restore();
   }

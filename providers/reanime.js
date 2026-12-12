@@ -732,20 +732,23 @@ async function getStreams(tmdbId, mediaType, season, episode) {
         );
 
         var label = isMovie ? "" : "S" + toInt(season, 1) + "E" + toInt(episode, 1);
-        var seenServer = {};
+        var hasSub = false;
+        var hasDub = false;
         for (var i = 0; i < links.length; i++) {
             var l = links[i];
-            var key = l.name + "|" + l.type;
-            if (seenServer[key]) continue;
-            seenServer[key] = true;
+            var isDub = l.type === "dub";
+            if (isDub && hasDub) continue;
+            if (!isDub && hasSub) continue;
             try {
-                var stream = await buildStream(l.link, l.name, info.titles[0], label, l.type === "dub");
+                var stream = await buildStream(l.link, l.name, info.titles[0], label, isDub);
                 if (stream) {
                     results.push(stream);
+                    if (isDub) hasDub = true; else hasSub = true;
                 }
             } catch (e) {
                 console.error("[reanime] " + l.name + " failed: " + (e && e.message));
             }
+            if (hasSub && hasDub) break;
         }
     } catch (e) {
         console.error("[reanime] getStreams error:", (e && e.message) || e, (e && e.stack) || "");
