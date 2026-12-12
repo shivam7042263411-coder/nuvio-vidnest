@@ -337,10 +337,12 @@ function declaredLabel(quality) {
 
 function heightOf(master) {
   var best = 0;
-  var re = /RESOLUTION=\d+x(\d+)/gi;
+  // Letterboxed masters (e.g. 1920x800) are still 1080p-class, so the width
+  // counts too; otherwise a good 1080p source would look like an 800p one.
+  var re = /RESOLUTION=(\d+)x(\d+)/gi;
   var match;
   while ((match = re.exec(String(master || "")))) {
-    var height = Number(match[1]);
+    var height = Math.max(Number(match[2]) || 0, Math.round(((Number(match[1]) || 0) * 9) / 16));
     if (height > best) best = height;
   }
   return best;
@@ -441,7 +443,10 @@ async function streamsOf(payload, isAnime, isChinese, isDub) {
       subtitles: subtitlesOf(entry)
     });
   }
-  return out;
+  // Vidly is the add-on's quality source: only 1080p/4K rows are listed.
+  return out.filter(function (stream) {
+    return stream.quality === "4K" || (parseInt(stream.quality, 10) || 0) >= 1080;
+  });
 }
 
 async function pageStreams(path, isAnime, isChinese, isDub) {

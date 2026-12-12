@@ -250,7 +250,7 @@ test("keys a kitsu episode through ARM to the anime route", async () => {
     assert.equal(streams.length, 1);
     const [stream] = streams;
     assert.equal(stream.url, ANIME_URL);
-    assert.equal(stream.quality, "800p");
+    assert.equal(stream.quality, "1080p");
     assert.equal(stream.language, "Japanese");
     assert.deepEqual(stream.subtitles.map((s) => s.language), ["en", "hi"]);
     assert.ok(stream.subtitles.every((s) => s.url.includes("/v/english") || s.url.includes("/v/hindi")));
@@ -424,13 +424,27 @@ test("works in the Nuvio sandbox, which has no timers or TextDecoder", async () 
 
 test("works without the player resolving a master playlist", async () => {
   const mock = mockFetch([
-    { match: "/movie/550", response: () => page(payload([{ url: MOVIE_URL, type: "hls", quality: "720p" }])) },
+    { match: "/movie/550", response: () => page(payload([{ url: MOVIE_URL, type: "hls", quality: "1080p" }])) },
     { match: "img.rousav.tech", response: () => new Response("down", { status: 503 }) }
   ]);
 
   try {
     const [stream] = await getStreams(550, "movie");
-    assert.equal(stream.quality, "720p");
+    assert.equal(stream.quality, "1080p");
+  } finally {
+    mock.restore();
+  }
+});
+
+// Vidly lists 480p/720p rows for some titles; only 1080p and 4K are wanted.
+test("hides a stream whose only quality is below 1080p", async () => {
+  const mock = mockFetch([
+    { match: "/movie/550", response: () => page(payload([{ url: MOVIE_URL, type: "hls", quality: "720p" }])) },
+    { match: "img.rousav.tech", response: () => new Response("down", { status: 503 }) }
+  ]);
+
+  try {
+    assert.deepEqual(await getStreams(550, "movie"), []);
   } finally {
     mock.restore();
   }
