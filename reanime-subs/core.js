@@ -80,7 +80,7 @@ function allowedSubHost(hostname) {
 
 export const MANIFEST = {
   id: "cz.reanime.subtitles",
-  version: "1.1.1",
+  version: "1.1.2",
   name: "Reanime.cz Subtitles",
   description:
     "ASS/SSA subtitles from Reanime.cz for anime episodes. Resolves Kitsu, MAL, AniList, AniDB, TMDB, TVDB and IMDb ids to Reanime's catalogue.",
@@ -394,39 +394,21 @@ async function reanimeTracks(anilistId, malId, episode) {
   }
 
   // Keep full dialogue tracks only: English full-dialogue .ass/.ssa, never
-  // signs/forced/honorifics. Some specials ship only .srt — convert the default
-  // English full-dialogue one instead of returning nothing. If there is neither,
-  // return nothing rather than a signs track that reads as "out of sync".
+  // signs/forced/honorifics. .srt tracks are included too — /sub/ converts them
+  // to ASS and applies the fixed dialogue style (Gandhi Sans, outline 4,
+  // bottom-centre, embedded font). Return every English dialogue track Reanime
+  // has so the viewer always gets the maximum working subtitle set.
   const full = english.filter(isFullTrack);
-  const ass = full.filter(isAss);
-  // Reanime flags the canonical full track default:true; put it first so the
-  // player's auto-pick is the one that lines up. Return up to two English
-  // full-dialogue tracks so the viewer has a backup if one is out of sync.
-  let chosen;
-  if (ass.length) {
-    chosen = ass.sort((a, b) => Number(b.isDefault) - Number(a.isDefault)).slice(0, 2);
-    // If only one English dialogue .ass exists, add a dubtitle .srt as a second
-    // option. Dubtitles read the dub script against a sub stream, so they are a
-    // fallback choice, not the default — the label makes that clear.
-    if (chosen.length < 2) {
-      const dubtitle = full.find((track) => isSrt(track) && /dubtitle/i.test(track.language));
-      if (dubtitle) chosen.push(dubtitle);
-    }
-  } else {
-    // Some specials only ship .srt. The default track is the full dialogue one;
-    // dubtitles read the dub script against a sub stream, so skip them as primary.
-    chosen = full
-      .filter((track) => isSrt(track) && !/dubtitle/i.test(track.language))
-      .sort((a, b) => Number(b.isDefault) - Number(a.isDefault))
-      .slice(0, 1);
-    // If the only English .srt is a dubtitle, offer it as a last resort.
-    if (chosen.length < 1) {
-      const dubtitle = full.find((track) => isSrt(track) && /dubtitle/i.test(track.language));
-      if (dubtitle) chosen.push(dubtitle);
-    }
-  }
+  // Sort: default:true first, then native .ass before .srt, then original order.
+  full.sort((a, b) => {
+    if (Number(b.isDefault) !== Number(a.isDefault)) return Number(b.isDefault) - Number(a.isDefault);
+    const aAss = isAss(a);
+    const bAss = isAss(b);
+    if (aAss !== bAss) return aAss ? -1 : 1;
+    return 0;
+  });
 
-  return chosen.map((track) => ({
+  return full.map((track) => ({
     url: track.url,
     lang: languageCode(track.language),
     label: track.language || "Reanime"
