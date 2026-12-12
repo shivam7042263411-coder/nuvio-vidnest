@@ -641,7 +641,10 @@ export async function getSubtitles(mediaType, rawId, origin = "", env = {}) {
 
   const out = reanime.map((track) => {
     const urlPath = String(track.url).split("?")[0];
-    const ext = /\.ssa$/i.test(urlPath) ? ".ssa" : (/\.srt$/i.test(urlPath) ? ".srt" : ".ass");
+    // All tracks are normalized to ASS via /sub/, so serve everything as .ass
+    // so the player treats them identically (fixed styling, not customizable).
+    // The /sub/ route strips the extension before fetching upstream.
+    const ext = ".ass";
     return {
       id: "reanime-" + shortHash(track.url),
       // Served through this addon so normalizeAss() can fix position and size
