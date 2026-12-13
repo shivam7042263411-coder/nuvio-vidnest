@@ -22,6 +22,14 @@ export const GEOMETRY = {
   marginRatio: 60 / 1080
 };
 
+// Dubtitles read the dub script against a sub stream, so they sit lower
+// (closer to the bottom edge) than native dialogue tracks. Smaller MarginV
+// pushes the text down toward the bottom of the video frame.
+export const DUB_GEOMETRY = {
+  fontRatio: 80 / 1080,
+  marginRatio: 20 / 1080
+};
+
 // Dialogue look applied to every stream; `null` keeps what the release shipped.
 // These are the metrics the releases themselves use (Gandhi Sans, white, thick
 // black outline, no shadow, bottom-centred) rather than a player default, so an

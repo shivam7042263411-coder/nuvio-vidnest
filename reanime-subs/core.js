@@ -34,7 +34,7 @@
  * No dependencies: global fetch, AbortController, URL and Response only.
  */
 
-import { normalizeAss } from "./normalize.js";
+import { normalizeAss, DUB_GEOMETRY, GEOMETRY } from "./normalize.js";
 import { embedAssFont } from "./font.js";
 
 const REANIME = "https://reanime.cz";
@@ -646,11 +646,20 @@ export async function getSubtitles(mediaType, rawId, origin = "", env = {}) {
     // Native .ass/.ssa tracks keep their extension. /sub/ appends .srt if needed.
     const cleanPath = urlPath.replace(/\.srt$/i, "");
     const ext = ".ass";
+    // Dubtitles are served with ?dub=1 so normalizeAss() can place them lower
+    // (smaller bottom margin) than native .ass dialogue tracks.
+    const isDub = /dubtitle/i.test(track.label);
     return {
       id: "reanime-" + shortHash(track.url),
       // Served through this addon so normalizeAss() can fix position and size
       // before the player renders it.
-      url: origin ? origin + "/sub/" + encodeURIComponent(cleanPath) + ext : track.url,
+      url: origin
+        ? origin +
+          "/sub/" +
+          encodeURIComponent(cleanPath) +
+          ext +
+          (isDub ? "?dub=1" : "")
+        : track.url,
       lang: track.lang,
       label: "Reanime · " + track.label
     };
@@ -839,7 +848,12 @@ async function reanimeSubtitle(target) {
       } catch (e2) {}
     }
     if (target.origin === SUB_FALLBACK) throw e;
-    return load(SUB_FALLBACK + target.pathname + target.search);
+    // If the upstream URL has no extension (stripped .srt for clean .ass URLs),
+    // append .srt on the fallback host too.
+    const fallbackPath = !/\.(ass|ssa|srt)$/i.test(target.pathname)
+        ? target.pathname + ".srt" + (target.search || "")
+        : target.pathname + target.search;
+    return load(SUB_FALLBACK + fallbackPath);
   }
 }
 
@@ -853,7 +867,9 @@ async function subtitleResponse(url) {
     const asked = Number(url.searchParams.get("rate"));
     const rate = asked > 0 && asked !== Infinity ? asked : 1;
     const text = await reanimeSubtitle(target);
-    return new Response(embedAssFont(normalizeAss(retimeAss(text, shift, rate))), {
+    // Dubtitles sit lower (smaller bottom margin) than native dialogue tracks.
+    const geometry = url.searchParams.get("dub") === "1" ? DUB_GEOMETRY : GEOMETRY;
+    return new Response(embedAssFont(normalizeAss(retimeAss(text, shift, rate), geometry)), {
       headers: {
         "Content-Type": "text/plain; charset=utf-8",
         "Access-Control-Allow-Origin": "*",

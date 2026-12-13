@@ -140,10 +140,13 @@ test("falls back to the default English .srt when an episode has no .ass", async
     assert.equal(subtitles.length, 2);
     assert.equal(subtitles[0].label, "Reanime · English (Track 4 (ENG))");
     assert.ok(subtitles[0].url.endsWith(".ass"));
-    const encoded = subtitles[0].url.slice("https://addon.test/sub/".length, -".ass".length);
-    assert.equal(decodeURIComponent(encoded), SRT_TRACKS[1].url.replace(/\.srt$/i, ""));
+    const encoded0 = subtitles[0].url.split("?")[0].slice("https://addon.test/sub/".length, -".ass".length);
+    assert.equal(decodeURIComponent(encoded0), SRT_TRACKS[1].url.replace(/\.srt$/i, ""));
     assert.equal(subtitles[1].label, "Reanime · English (Dubtitle)");
-    assert.ok(subtitles[1].url.endsWith(".ass"));
+    assert.ok(subtitles[1].url.endsWith(".ass") || subtitles[1].url.endsWith(".ass?dub=1"));
+    const encoded1 = subtitles[1].url.split("?")[0].slice("https://addon.test/sub/".length, -".ass".length);
+    assert.equal(decodeURIComponent(encoded1), SRT_TRACKS[2].url.replace(/\.srt$/i, ""));
+    assert.ok(subtitles[1].url.includes("dub=1"), "dubtitle gets ?dub=1 for lower placement");
   } finally {
     mock.restore();
   }
@@ -286,7 +289,8 @@ test("maps a TMDB special (season 0) to its own AniList entry", async () => {
     assert.equal(subtitles[0].label, "Reanime · English (Track 4 (ENG))");
     assert.ok(subtitles[0].url.endsWith(".ass"));
     assert.equal(subtitles[1].label, "Reanime · English (Dubtitle)");
-    assert.ok(subtitles[1].url.endsWith(".ass"));
+    assert.ok(subtitles[1].url.endsWith(".ass") || subtitles[1].url.endsWith(".ass?dub=1"));
+    assert.ok(subtitles[1].url.includes("dub=1"), "dubtitle gets ?dub=1 for lower placement");
     assert.ok(mock.calls.some((call) => call.url.includes("/api/flix/179930/1?mal=59435")));
     assert.ok(!mock.calls.some((call) => call.url.includes("/api/flix/154116/")));
   } finally {
@@ -490,9 +494,10 @@ test("reanime urls are served through the /sub proxy when an origin is known", a
     const encoded = subtitles[0].url.slice("https://addon.test/sub/".length, -".ass".length);
     assert.equal(decodeURIComponent(encoded), ASS_TRACKS[1].url);
     assert.ok(subtitles[1].url.startsWith("https://addon.test/sub/"));
-    assert.ok(subtitles[1].url.endsWith(".ass"));
-    const encoded2 = subtitles[1].url.slice("https://addon.test/sub/".length, -".ass".length);
+    assert.ok(subtitles[1].url.endsWith(".ass") || subtitles[1].url.endsWith(".ass?dub=1"));
+    const encoded2 = subtitles[1].url.split("?")[0].slice("https://addon.test/sub/".length, -".ass".length);
     assert.equal(decodeURIComponent(encoded2), ASS_TRACKS[4].url.replace(/\.srt$/i, ""));
+    assert.ok(subtitles[1].url.includes("dub=1"), "dubtitle gets ?dub=1 for lower placement");
   } finally {
     mock.restore();
   }
