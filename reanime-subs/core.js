@@ -34,7 +34,7 @@
  * No dependencies: global fetch, AbortController, URL and Response only.
  */
 
-import { normalizeAss, DUB_GEOMETRY, GEOMETRY } from "./normalize.js";
+import { normalizeAss, wrapDubDialogue, DUB_GEOMETRY, GEOMETRY } from "./normalize.js";
 import { embedAssFont } from "./font.js";
 
 const REANIME = "https://reanime.cz";
@@ -646,8 +646,10 @@ export async function getSubtitles(mediaType, rawId, origin = "", env = {}) {
     // Native .ass/.ssa tracks keep their extension. /sub/ appends .srt if needed.
     const cleanPath = urlPath.replace(/\.srt$/i, "");
     const ext = ".ass";
-    // Dubtitles are served with ?dub=1 so normalizeAss() can place them lower
-    // (smaller bottom margin) than native .ass dialogue tracks.
+    // Dubtitles are served with ?dub=2 so normalizeAss() can place them lower
+    // and wrap their long .srt cues. Bump the number when their output changes:
+    // /sub/ responses are cached at the edge for 24h, so a URL that stays the
+    // same keeps serving the old bytes.
     const isDub = /dubtitle/i.test(track.label);
     return {
       id: "reanime-" + shortHash(track.url),
@@ -658,7 +660,7 @@ export async function getSubtitles(mediaType, rawId, origin = "", env = {}) {
           "/sub/" +
           encodeURIComponent(cleanPath) +
           ext +
-          (isDub ? "?dub=1" : "")
+          (isDub ? "?dub=2" : "")
         : track.url,
       lang: track.lang,
       label: "Reanime · " + track.label
@@ -867,9 +869,12 @@ async function subtitleResponse(url) {
     const asked = Number(url.searchParams.get("rate"));
     const rate = asked > 0 && asked !== Infinity ? asked : 1;
     const text = await reanimeSubtitle(target);
-    // Dubtitles sit lower (smaller bottom margin) than native dialogue tracks.
-    const geometry = url.searchParams.get("dub") === "1" ? DUB_GEOMETRY : GEOMETRY;
-    return new Response(embedAssFont(normalizeAss(retimeAss(text, shift, rate), geometry)), {
+    // Dubtitles sit lower (smaller bottom margin) than native dialogue tracks
+    // and are wrapped here, since a .srt cue arrives as one long line.
+    const isDub = url.searchParams.has("dub");
+    const geometry = isDub ? DUB_GEOMETRY : GEOMETRY;
+    const styled = normalizeAss(retimeAss(text, shift, rate), geometry);
+    return new Response(embedAssFont(isDub ? wrapDubDialogue(styled, geometry) : styled), {
       headers: {
         "Content-Type": "text/plain; charset=utf-8",
         "Access-Control-Allow-Origin": "*",

@@ -143,10 +143,10 @@ test("falls back to the default English .srt when an episode has no .ass", async
     const encoded0 = subtitles[0].url.split("?")[0].slice("https://addon.test/sub/".length, -".ass".length);
     assert.equal(decodeURIComponent(encoded0), SRT_TRACKS[1].url.replace(/\.srt$/i, ""));
     assert.equal(subtitles[1].label, "Reanime · English (Dubtitle)");
-    assert.ok(subtitles[1].url.endsWith(".ass") || subtitles[1].url.endsWith(".ass?dub=1"));
+    assert.ok(subtitles[1].url.split("?")[0].endsWith(".ass"), "dubtitle path is still a clean .ass");
     const encoded1 = subtitles[1].url.split("?")[0].slice("https://addon.test/sub/".length, -".ass".length);
     assert.equal(decodeURIComponent(encoded1), SRT_TRACKS[2].url.replace(/\.srt$/i, ""));
-    assert.ok(subtitles[1].url.includes("dub=1"), "dubtitle gets ?dub=1 for lower placement");
+    assert.ok(subtitles[1].url.includes("dub="), "dubtitle gets ?dub= so it renders lower and wrapped");
   } finally {
     mock.restore();
   }
@@ -289,8 +289,8 @@ test("maps a TMDB special (season 0) to its own AniList entry", async () => {
     assert.equal(subtitles[0].label, "Reanime · English (Track 4 (ENG))");
     assert.ok(subtitles[0].url.endsWith(".ass"));
     assert.equal(subtitles[1].label, "Reanime · English (Dubtitle)");
-    assert.ok(subtitles[1].url.endsWith(".ass") || subtitles[1].url.endsWith(".ass?dub=1"));
-    assert.ok(subtitles[1].url.includes("dub=1"), "dubtitle gets ?dub=1 for lower placement");
+    assert.ok(subtitles[1].url.split("?")[0].endsWith(".ass"), "dubtitle path is still a clean .ass");
+    assert.ok(subtitles[1].url.includes("dub="), "dubtitle gets ?dub= so it renders lower and wrapped");
     assert.ok(mock.calls.some((call) => call.url.includes("/api/flix/179930/1?mal=59435")));
     assert.ok(!mock.calls.some((call) => call.url.includes("/api/flix/154116/")));
   } finally {
@@ -494,10 +494,10 @@ test("reanime urls are served through the /sub proxy when an origin is known", a
     const encoded = subtitles[0].url.slice("https://addon.test/sub/".length, -".ass".length);
     assert.equal(decodeURIComponent(encoded), ASS_TRACKS[1].url);
     assert.ok(subtitles[1].url.startsWith("https://addon.test/sub/"));
-    assert.ok(subtitles[1].url.endsWith(".ass") || subtitles[1].url.endsWith(".ass?dub=1"));
+    assert.ok(subtitles[1].url.split("?")[0].endsWith(".ass"), "dubtitle path is still a clean .ass");
     const encoded2 = subtitles[1].url.split("?")[0].slice("https://addon.test/sub/".length, -".ass".length);
     assert.equal(decodeURIComponent(encoded2), ASS_TRACKS[4].url.replace(/\.srt$/i, ""));
-    assert.ok(subtitles[1].url.includes("dub=1"), "dubtitle gets ?dub=1 for lower placement");
+    assert.ok(subtitles[1].url.includes("dub="), "dubtitle gets ?dub= so it renders lower and wrapped");
   } finally {
     mock.restore();
   }
@@ -537,6 +537,37 @@ test("the /sub route converts an upstream .srt and still applies the fixed style
     assert.ok(body.includes("Dialogue: 0,0:00:05.00,0:00:06.00,Default,,0,0,60,,General Kenobi"));
     assert.ok(!body.includes("\\an8"), "an SRT position tag must not pin a line");
     assert.ok(body.includes("\n[Fonts]\nfontname: " + FONT_NAME + "\n"), "the font ships with the track");
+  } finally {
+    mock.restore();
+  }
+});
+
+test("the /sub route wraps a dubtitle's long cue but leaves a native track alone", async () => {
+  // ~80 chars, no line breaks: the shape an AI dubtitle ships in.
+  const long = "I never thought we would end up standing here after all of that, but here we are";
+  const srt =
+    "1\n00:00:01,000 --> 00:00:04,000\n" + long + "\n\n2\n00:00:05,000 --> 00:00:06,000\nShort one.\n";
+  const upstream = "https://fetch2.subtites4you.com/subtitles/d/d_eng_1.srt";
+  const mock = mockFetch([{ match: upstream, response: () => new Response(srt, { status: 200 }) }]);
+
+  const bodyOf = async (request) =>
+    (await (await handleRequest(request)).text())
+      .split("\n")
+      .filter((line) => line.startsWith("Dialogue:"));
+
+  try {
+    const base = "/sub/" + encodeURIComponent(upstream) + ".ass";
+    const dub = await bodyOf(new Request("https://addon.test" + base + "?dub=2"));
+    const cue = dub[0].split(",,").pop();
+    const [top, bottom] = cue.split("\\N");
+    assert.ok(bottom !== undefined, "the long dubtitle cue is broken into two lines");
+    assert.ok(top.length <= 43 && bottom.length <= 43, "each line fits the frame");
+    assert.equal(cue.replace(/\\N/g, " "), long, "no words are lost or reordered");
+    assert.ok(dub[1].endsWith("Short one."), "a cue that already fits is untouched");
+
+    // The same file without ?dub= is a plain .ass track: authored breaks stay.
+    const plain = await bodyOf(new Request("https://addon.test" + base));
+    assert.ok(!plain[0].includes("\\N"), "non-dub tracks are not wrapped");
   } finally {
     mock.restore();
   }
