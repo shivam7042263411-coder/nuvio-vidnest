@@ -23,10 +23,11 @@ export const GEOMETRY = {
 };
 
 // Dubtitles read the dub script against a sub stream, so they sit lower
-// (closer to the bottom edge) than native dialogue tracks. Smaller MarginV
-// pushes the text down toward the bottom of the video frame.
+// (closer to the bottom edge) and run a little larger than native dialogue
+// tracks. Smaller MarginV pushes the text down toward the bottom of the frame;
+// the larger font shrinks the wrap budget in wrapDubDialogue() to match.
 export const DUB_GEOMETRY = {
-  fontRatio: 80 / 1080,
+  fontRatio: 90 / 1080,
   marginRatio: 20 / 1080
 };
 

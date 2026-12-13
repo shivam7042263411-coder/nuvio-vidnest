@@ -557,11 +557,11 @@ test("the /sub route wraps a dubtitle's long cue but leaves a native track alone
 
   try {
     const base = "/sub/" + encodeURIComponent(upstream) + ".ass";
-    const dub = await bodyOf(new Request("https://addon.test" + base + "?dub=2"));
+    const dub = await bodyOf(new Request("https://addon.test" + base + "?dub=3"));
     const cue = dub[0].split(",,").pop();
     const [top, bottom] = cue.split("\\N");
     assert.ok(bottom !== undefined, "the long dubtitle cue is broken into two lines");
-    assert.ok(top.length <= 43 && bottom.length <= 43, "each line fits the frame");
+    assert.ok(top.length <= 38 && bottom.length <= 38, "each line fits the frame at 90px");
     assert.equal(cue.replace(/\\N/g, " "), long, "no words are lost or reordered");
     assert.ok(dub[1].endsWith("Short one."), "a cue that already fits is untouched");
 

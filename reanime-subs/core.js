@@ -660,7 +660,7 @@ export async function getSubtitles(mediaType, rawId, origin = "", env = {}) {
           "/sub/" +
           encodeURIComponent(cleanPath) +
           ext +
-          (isDub ? "?dub=2" : "")
+          (isDub ? "?dub=3" : "")
         : track.url,
       lang: track.lang,
       label: "Reanime · " + track.label
