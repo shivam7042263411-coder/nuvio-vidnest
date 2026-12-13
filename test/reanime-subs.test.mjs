@@ -141,7 +141,7 @@ test("falls back to the default English .srt when an episode has no .ass", async
     assert.equal(subtitles[0].label, "Reanime · English (Track 4 (ENG))");
     assert.ok(subtitles[0].url.endsWith(".ass"));
     const encoded = subtitles[0].url.slice("https://addon.test/sub/".length, -".ass".length);
-    assert.equal(decodeURIComponent(encoded), SRT_TRACKS[1].url);
+    assert.equal(decodeURIComponent(encoded), SRT_TRACKS[1].url.replace(/\.srt$/i, ""));
     assert.equal(subtitles[1].label, "Reanime · English (Dubtitle)");
     assert.ok(subtitles[1].url.endsWith(".ass"));
   } finally {
@@ -492,7 +492,7 @@ test("reanime urls are served through the /sub proxy when an origin is known", a
     assert.ok(subtitles[1].url.startsWith("https://addon.test/sub/"));
     assert.ok(subtitles[1].url.endsWith(".ass"));
     const encoded2 = subtitles[1].url.slice("https://addon.test/sub/".length, -".ass".length);
-    assert.equal(decodeURIComponent(encoded2), ASS_TRACKS[4].url);
+    assert.equal(decodeURIComponent(encoded2), ASS_TRACKS[4].url.replace(/\.srt$/i, ""));
   } finally {
     mock.restore();
   }

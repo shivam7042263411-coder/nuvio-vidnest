@@ -641,15 +641,16 @@ export async function getSubtitles(mediaType, rawId, origin = "", env = {}) {
 
   const out = reanime.map((track) => {
     const urlPath = String(track.url).split("?")[0];
-    // All tracks are normalized to ASS via /sub/, so serve everything as .ass
-    // so the player treats them identically (fixed styling, not customizable).
-    // The /sub/ route strips the extension before fetching upstream.
+    // Strip .srt from the upstream path so the player sees a clean .ass URL
+    // (no .srt anywhere that could make it treat the track as customizable).
+    // Native .ass/.ssa tracks keep their extension. /sub/ appends .srt if needed.
+    const cleanPath = urlPath.replace(/\.srt$/i, "");
     const ext = ".ass";
     return {
       id: "reanime-" + shortHash(track.url),
       // Served through this addon so normalizeAss() can fix position and size
       // before the player renders it.
-      url: origin ? origin + "/sub/" + encodeURIComponent(track.url) + ext : track.url,
+      url: origin ? origin + "/sub/" + encodeURIComponent(cleanPath) + ext : track.url,
       lang: track.lang,
       label: "Reanime · " + track.label
     };
@@ -828,6 +829,15 @@ async function reanimeSubtitle(target) {
   try {
     return await load(target.href);
   } catch (e) {
+    // If the upstream URL has no extension (we stripped .srt for clean .ass URLs),
+    // try appending .srt before failing.
+    if (!/\.(ass|ssa|srt)$/i.test(target.pathname)) {
+      const srtUrl = new URL(target.href);
+      srtUrl.pathname += ".srt";
+      try {
+        return await load(srtUrl.href);
+      } catch (e2) {}
+    }
     if (target.origin === SUB_FALLBACK) throw e;
     return load(SUB_FALLBACK + target.pathname + target.search);
   }
