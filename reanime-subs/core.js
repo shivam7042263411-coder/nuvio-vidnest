@@ -34,7 +34,7 @@
  * No dependencies: global fetch, AbortController, URL and Response only.
  */
 
-import { normalizeAss, wrapDubDialogue, DUB_GEOMETRY, GEOMETRY } from "./normalize.js";
+import { normalizeAss } from "./normalize.js";
 import { embedAssFont } from "./font.js";
 
 const REANIME = "https://reanime.cz";
@@ -80,7 +80,7 @@ function allowedSubHost(hostname) {
 
 export const MANIFEST = {
   id: "cz.reanime.subtitles",
-  version: "1.1.10",
+  version: "1.1.7",
   name: "Reanime.cz Subtitles",
   description:
     "ASS/SSA subtitles from Reanime.cz for anime episodes. Resolves Kitsu, MAL, AniList, AniDB, TMDB, TVDB and IMDb ids to Reanime's catalogue.",
@@ -646,22 +646,11 @@ export async function getSubtitles(mediaType, rawId, origin = "", env = {}) {
     // Native .ass/.ssa tracks keep their extension. /sub/ appends .srt if needed.
     const cleanPath = urlPath.replace(/\.srt$/i, "");
     const ext = ".ass";
-    // Dubtitles are served with ?dub=2 so normalizeAss() can place them lower
-    // and wrap their long .srt cues. Bump the number when their output changes:
-    // /sub/ responses are cached at the edge for 24h, so a URL that stays the
-    // same keeps serving the old bytes.
-    const isDub = /dubtitle/i.test(track.label);
     return {
       id: "reanime-" + shortHash(track.url),
       // Served through this addon so normalizeAss() can fix position and size
       // before the player renders it.
-      url: origin
-        ? origin +
-          "/sub/" +
-          encodeURIComponent(cleanPath) +
-          ext +
-          (isDub ? "?dub=3" : "")
-        : track.url,
+      url: origin ? origin + "/sub/" + encodeURIComponent(cleanPath) + ext : track.url,
       lang: track.lang,
       label: "Reanime · " + track.label
     };
@@ -850,12 +839,7 @@ async function reanimeSubtitle(target) {
       } catch (e2) {}
     }
     if (target.origin === SUB_FALLBACK) throw e;
-    // If the upstream URL has no extension (stripped .srt for clean .ass URLs),
-    // append .srt on the fallback host too.
-    const fallbackPath = !/\.(ass|ssa|srt)$/i.test(target.pathname)
-        ? target.pathname + ".srt" + (target.search || "")
-        : target.pathname + target.search;
-    return load(SUB_FALLBACK + fallbackPath);
+    return load(SUB_FALLBACK + target.pathname + target.search);
   }
 }
 
@@ -869,12 +853,7 @@ async function subtitleResponse(url) {
     const asked = Number(url.searchParams.get("rate"));
     const rate = asked > 0 && asked !== Infinity ? asked : 1;
     const text = await reanimeSubtitle(target);
-    // Dubtitles sit lower (smaller bottom margin) than native dialogue tracks
-    // and are wrapped here, since a .srt cue arrives as one long line.
-    const isDub = url.searchParams.has("dub");
-    const geometry = isDub ? DUB_GEOMETRY : GEOMETRY;
-    const styled = normalizeAss(retimeAss(text, shift, rate), geometry);
-    return new Response(embedAssFont(isDub ? wrapDubDialogue(styled, geometry) : styled), {
+    return new Response(embedAssFont(normalizeAss(retimeAss(text, shift, rate))), {
       headers: {
         "Content-Type": "text/plain; charset=utf-8",
         "Access-Control-Allow-Origin": "*",

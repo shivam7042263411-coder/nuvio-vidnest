@@ -22,15 +22,6 @@ export const GEOMETRY = {
   marginRatio: 60 / 1080
 };
 
-// Dubtitles read the dub script against a sub stream, so they sit lower
-// (closer to the bottom edge) and run a little larger than native dialogue
-// tracks. Smaller MarginV pushes the text down toward the bottom of the frame;
-// the larger font shrinks the wrap budget in wrapDubDialogue() to match.
-export const DUB_GEOMETRY = {
-  fontRatio: 90 / 1080,
-  marginRatio: 20 / 1080
-};
-
 // Dialogue look applied to every stream; `null` keeps what the release shipped.
 // These are the metrics the releases themselves use (Gandhi Sans, white, thick
 // black outline, no shadow, bottom-centred) rather than a player default, so an
@@ -231,103 +222,6 @@ export function normalizeAss(text, geometry = GEOMETRY) {
       }
       continue;
     }
-  }
-  return lines.join("\n");
-}
-
-// Gandhi Sans Bold averages ~0.55em per glyph; the outline eats 4px a side.
-const AVG_GLYPH_EM = 0.55;
-const OUTLINE_PX = 4;
-
-// Words, but never split inside an override block ({\pos(...)} etc).
-function wordsOf(text) {
-  const words = [];
-  let word = "";
-  let depth = 0;
-  for (const ch of text) {
-    if (ch === "{") depth += 1;
-    if (ch === "}" && depth) depth -= 1;
-    if (ch === " " && depth === 0) {
-      if (word) words.push(word);
-      word = "";
-      continue;
-    }
-    word += ch;
-  }
-  if (word) words.push(word);
-  return words;
-}
-
-function balance(words, total, count) {
-  const lines = [];
-  let at = 0;
-  let used = 0;
-  for (let left = count; left > 1; left--) {
-    const aim = (total - used) / left;
-    let line = words[at++];
-    while (at < words.length && line.length + 1 + words[at].length <= aim) {
-      line += " " + words[at++];
-    }
-    lines.push(line);
-    used += line.length + 1;
-  }
-  lines.push(words.slice(at).join(" "));
-  return lines;
-}
-
-function wrapSegment(segment, budget) {
-  if (segment.length <= budget) return [segment];
-  const words = wordsOf(segment);
-  if (words.length < 2) return [segment]; // nothing to break on
-
-  // Spread the cue over the fewest lines that fit, evenly: filling the first
-  // line to the edge leaves a one-word orphan on the last, which reads badly.
-  // A word boundary can overflow a line, so widen the count until it all fits.
-  for (let count = Math.ceil(segment.length / budget); count < words.length; count++) {
-    const lines = balance(words, segment.length, count);
-    if (lines.every((line) => line.length <= budget)) return lines;
-  }
-  return words;
-}
-
-// Dubtitles come from a .srt, so they carry no authored line breaks and a long
-// cue renders as one line running off the frame. Wrap it here instead of
-// trusting the player to honour WrapStyle. Native .ass tracks keep the breaks
-// their release shipped, so only the dubtitle route calls this.
-export function wrapDubDialogue(text, geometry = DUB_GEOMETRY) {
-  if (!text) return text;
-  const playW = Number((/^PlayResX:\s*(\d+)/mi.exec(text) || [])[1]) || 1920;
-  const resY = Number((/^PlayResY:\s*(\d+)/mi.exec(text) || [])[1]) || 1080;
-  const fontPx = Math.max(1, geometry.fontRatio * resY);
-  const budget = Math.max(8, Math.floor((playW - OUTLINE_PX * 2) / (fontPx * AVG_GLYPH_EM)));
-
-  const lines = String(text).split(/\r?\n/);
-  let section = "";
-  let textAt = -1;
-
-  for (let i = 0; i < lines.length; i++) {
-    const raw = lines[i];
-    const header = /^\s*\[([^\]]+)\]\s*$/.exec(raw);
-    if (header) {
-      section = header[1].trim().toLowerCase();
-      continue;
-    }
-    if (section !== "events") continue;
-    if (/^Format:/i.test(raw)) {
-      textAt = fieldsOf(raw, "Format:").findIndex((f) => f.trim().toLowerCase() === "text");
-      continue;
-    }
-    if (!/^Dialogue:/i.test(raw)) continue;
-    const fields = fieldsOf(raw, "Dialogue:");
-    const at = textAt >= 0 ? textAt : fields.length - 1;
-    if (at <= 0 || at >= fields.length) continue;
-    const body = fields.slice(at).join(",");
-    if (!body.trim()) continue;
-    const wrapped = body
-      .split(/\\[Nn]/)
-      .map((segment) => wrapSegment(segment.trim(), budget).join("\\N"))
-      .join("\\N");
-    lines[i] = "Dialogue: " + fields.slice(0, at).join(",") + "," + wrapped;
   }
   return lines.join("\n");
 }
