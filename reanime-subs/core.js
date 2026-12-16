@@ -80,7 +80,7 @@ function allowedSubHost(hostname) {
 
 export const MANIFEST = {
   id: "cz.reanime.subtitles",
-  version: "1.1.8",
+  version: "1.1.9",
   name: "Reanime.cz Subtitles",
   description:
     "ASS/SSA subtitles from Reanime.cz for anime episodes. Resolves Kitsu, MAL, AniList, AniDB, TMDB, TVDB and IMDb ids to Reanime's catalogue.",
@@ -538,7 +538,9 @@ async function subdlResponse(url, env) {
   // SubDL allows 50 downloads per ~8 hours, so the finished track is cached at
   // the edge: replaying an episode must not spend another download.
   const cache = edgeCache();
-  const cacheKey = "https://subdl-cache.internal/" + id;
+  // Key by release version so a deploy that changes subtitle styling serves
+  // the new output instead of a previously cached copy for up to a day.
+  const cacheKey = "https://subdl-cache.internal/" + MANIFEST.version + "/" + id;
   if (cache) {
     const hit = await cache.match(cacheKey).catch(() => null);
     if (hit) return hit;
