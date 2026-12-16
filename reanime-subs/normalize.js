@@ -140,13 +140,17 @@ function stripGeometry(text) {
       .replace(/\\pos\([^)]*\)/g, "")
       .replace(/\\move\([^)]*\)/g, "")
       .replace(/\\org\([^)]*\)/g, "")
+      .replace(/\\(?:pos|move|org)\([^)]*$/, "")
       .replace(/\\an\d+/g, "")
       .replace(/\\a\d+/g, "")
       .replace(/\\fn[^\\}]*/g, "")
       .replace(/\\[1-4]?c&H[0-9a-f]+&?/gi, "")
       .replace(/\\[1-4]?a&H[0-9a-f]+&?/gi, "")
+      .replace(/\\[xy]bord[\d.]+/g, "")
       .replace(/\\bord[\d.]+/g, "")
+      .replace(/\\[xy]shad[\d.]+/g, "")
       .replace(/\\shad[\d.]+/g, "")
+      .replace(/\\pbo-?[\d.]+/g, "")
       .replace(/\\blur[\d.]+/g, "")
       .replace(/\\be\d+/g, "")
       .replace(/\\fscx\d+(?:\.\d+)?/g, "")
@@ -220,6 +224,220 @@ export function normalizeAss(text, geometry = GEOMETRY) {
         if (marginVAt >= 0 && marginVAt < fields.length) fields[marginVAt] = String(marginPx);
         lines[i] = "Dialogue: " + fields.slice(0, textAt).join(",") + "," + stripGeometry(body);
       }
+      continue;
+    }
+  }
+  return lines.join("\n");
+}
+
+// ---------------------------------------------------------------------------
+// Canvas canonicalisation
+//
+// Releases author their scripts at whatever PlayRes they like: 640x360,
+// 832x360, 1920x1080. A player that honours PlayRes scales them all to the
+// same picture; one that does not (drawing script units as pixels) renders a
+// 360p script at a third of the fixed 80px style, pinned to the frame edge.
+// Rescaling every script once to 1920x1080 makes both kinds of player render
+// identical geometry.
+// ---------------------------------------------------------------------------
+
+export const CANVAS_W = 1920;
+export const CANVAS_H = 1080;
+
+const STYLE_X = new Set(["marginl", "marginr", "spacing"]);
+const STYLE_Y = new Set(["fontsize", "marginv", "outline", "shadow", "be", "blur"]);
+// Override tags carry the same metrics under rendered tag names rather than
+// style-column names (`\fs` = Fontsize, `\bord` = Outline, `\fsp` = Spacing).
+const TAG_X = new Set(["fsp", "xbord", "xshad"]);
+const TAG_Y = new Set(["fs", "bord", "ybord", "shad", "yshad", "be", "blur", "pbo"]);
+
+const STYLE_FORMAT_FALLBACK = [
+  "Name", "Fontname", "Fontsize", "PrimaryColour", "SecondaryColour", "OutlineColour", "BackColour",
+  "Bold", "Italic", "Underline", "StrikeOut", "ScaleX", "ScaleY", "Spacing", "Angle",
+  "BorderStyle", "Outline", "Shadow", "Alignment", "MarginL", "MarginR", "MarginV", "Encoding"
+];
+const EVENT_FORMAT_FALLBACK = ["Layer", "Start", "End", "Style", "Name", "MarginL", "MarginR", "MarginV", "Effect", "Text"];
+
+function fmtNum(n) {
+  return Number.isFinite(n) ? String(Math.round(n * 100) / 100) : "";
+}
+
+function scaleNumText(v, factor) {
+  const n = Number(v);
+  return Number.isFinite(n) ? fmtNum(n * factor) : v;
+}
+
+function scalePair(list, sx, sy) {
+  const parts = String(list || "").split(",");
+  if (parts.length >= 2) {
+    parts[0] = scaleNumText(parts[0], sx);
+    parts[1] = scaleNumText(parts[1], sy);
+  }
+  return parts.join(",");
+}
+
+function scaleQuad(list, sx, sy) {
+  const parts = String(list || "").split(",");
+  if (parts.length >= 4) {
+    parts[0] = scaleNumText(parts[0], sx);
+    parts[1] = scaleNumText(parts[1], sy);
+    parts[2] = scaleNumText(parts[2], sx);
+    parts[3] = scaleNumText(parts[3], sy);
+  }
+  return parts.join(",");
+}
+
+// Drawing coordinates always arrive as alternating x y pairs (m/l take one
+// pair, b/s take three), so scaling every number by its position is enough.
+function scaleVector(text, sx, sy) {
+  let axis = 0;
+  return String(text || "").replace(/-?(?:\d+\.?\d*|\.\d+)/g, (num) => {
+    const scaled = fmtNum(Number(num) * (axis === 0 ? sx : sy));
+    axis ^= 1;
+    return scaled;
+  });
+}
+
+function scaleTagBlock(block, sx, sy, state) {
+  // A malformed tag can omit the closing paren (seen in the wild:
+  // `\pos(418,120}`); scale its coordinates up to the end of the block so a
+  // fixed position still moves with the canvas.
+  const closed = String(block).replace(/\\(pos|org|move|clip|iclip)\(([^)]*)$/, (whole, name, args) => {
+    if (name === "pos" || name === "org") return "\\" + name + "(" + scalePair(args, sx, sy);
+    if (name === "move") return "\\move(" + scaleQuad(args, sx, sy);
+    const inner = /[a-zA-Z]/.test(args) ? scaleVector(args, sx, sy) : scaleQuad(args, sx, sy);
+    return "\\" + name + "(" + inner;
+  });
+  return closed.replace(
+    /\\([a-zA-Z]+)(?:\(([^()]*)\))?(-?\d*\.?\d+)?/g,
+    (whole, name, parens, num) => {
+      const tag = "\\" + name + (parens !== undefined ? "(" + parens + ")" : "") + (num !== undefined ? num : "");
+      if (name === "p" && num !== undefined) {
+        state.p = Number(num);
+        return tag;
+      }
+      if ((name === "pos" || name === "org") && parens !== undefined) {
+        return "\\" + name + "(" + scalePair(parens, sx, sy) + ")";
+      }
+      if (name === "move" && parens !== undefined) {
+        return "\\move(" + scaleQuad(parens, sx, sy) + ")";
+      }
+      if ((name === "clip" || name === "iclip") && parens !== undefined) {
+        const inner = /[a-zA-Z]/.test(parens) ? scaleVector(parens, sx, sy) : scaleQuad(parens, sx, sy);
+        return "\\" + name + "(" + inner + ")";
+      }
+      if (name === "t" && parens !== undefined) {
+        const inner = String(parens);
+        const firstTag = inner.search(/\\/);
+        if (firstTag >= 0) {
+          return "\\t(" + inner.slice(0, firstTag) + scaleTagBlock(inner.slice(firstTag), sx, sy, state) + ")";
+        }
+        return tag;
+      }
+      if (num !== undefined) {
+        const factor = TAG_X.has(name) ? sx : TAG_Y.has(name) ? sy : 0;
+        if (factor) return "\\" + name + fmtNum(Number(num) * factor);
+      }
+      return tag;
+    }
+  );
+}
+
+function scaleEventText(text, sx, sy) {
+  const state = { p: 0 };
+  let out = "";
+  let i = 0;
+  while (i < text.length) {
+    if (text[i] === "{") {
+      const end = text.indexOf("}", i + 1);
+      if (end < 0) {
+        out += text.slice(i);
+        break;
+      }
+      out += "{" + scaleTagBlock(text.slice(i + 1, end), sx, sy, state) + "}";
+      i = end + 1;
+      continue;
+    }
+    let next = text.indexOf("{", i);
+    if (next < 0) next = text.length;
+    const chunk = text.slice(i, next);
+    out += state.p > 0 ? scaleVector(chunk, sx, sy) : chunk;
+    i = next;
+  }
+  return out;
+}
+
+export function rescaleAss(text) {
+  if (!text) return text;
+  const srcX = Number((/^PlayResX:\s*(\d+)/mi.exec(text) || [])[1]) || 384;
+  const srcY = Number((/^PlayResY:\s*(\d+)/mi.exec(text) || [])[1]) || 288;
+  const sx = CANVAS_W / srcX;
+  const sy = CANVAS_H / srcY;
+  if (Math.abs(sx - 1) < 1e-6 && Math.abs(sy - 1) < 1e-6) return text;
+
+  let body = String(text);
+  if (!/^PlayResX:/im.test(body)) {
+    body = body.replace(/^\[Script Info\][^\n]*\n/im, (line) => line + "PlayResX: " + CANVAS_W + "\n");
+  }
+  if (!/^PlayResY:/im.test(body)) {
+    body = body.replace(/^PlayResX:[^\n]*\n/im, (line) => line + "PlayResY: " + CANVAS_H + "\n");
+  }
+
+  const lines = body.split(/\r?\n/);
+  let section = "";
+  let styleFormat = null;
+  let eventFormat = null;
+
+  for (let i = 0; i < lines.length; i++) {
+    const raw = lines[i];
+    const header = /^\s*\[([^\]]+)\]\s*$/.exec(raw);
+    if (header) {
+      section = header[1].trim().toLowerCase();
+      continue;
+    }
+    if (section === "script info") {
+      if (/^PlayResX:/i.test(raw)) lines[i] = "PlayResX: " + CANVAS_W;
+      else if (/^PlayResY:/i.test(raw)) lines[i] = "PlayResY: " + CANVAS_H;
+      continue;
+    }
+    if (section === "v4+ styles" || section === "v4 styles") {
+      if (/^Format:/i.test(raw)) {
+        styleFormat = fieldsOf(raw, "Format:");
+      } else if (/^Style:/i.test(raw)) {
+        const fields = fieldsOf(raw, "Style:");
+        const format = styleFormat || STYLE_FORMAT_FALLBACK;
+        for (let f = 0; f < format.length && f < fields.length; f++) {
+          const name = format[f].trim().toLowerCase();
+          const factor = STYLE_X.has(name) ? sx : STYLE_Y.has(name) ? sy : 0;
+          if (!factor) continue;
+          const value = Number(fields[f]);
+          if (Number.isFinite(value) && value !== 0) fields[f] = fmtNum(value * factor);
+        }
+        lines[i] = "Style: " + fields.join(",");
+      }
+      continue;
+    }
+    if (section === "events") {
+      if (/^Format:/i.test(raw)) {
+        eventFormat = fieldsOf(raw, "Format:");
+        continue;
+      }
+      const kind = /^(Dialogue|Comment):/i.exec(raw);
+      if (!kind) continue;
+      const prefix = kind[1].slice(0, 1).toUpperCase() + kind[1].slice(1).toLowerCase() + ":";
+      const fields = fieldsOf(raw, kind[0]);
+      const format = eventFormat || EVENT_FORMAT_FALLBACK;
+      const textAt = format.findIndex((f) => f.trim().toLowerCase() === "text");
+      if (textAt < 0 || textAt >= fields.length) continue;
+      for (let f = 0; f < textAt && f < format.length; f++) {
+        const name = format[f].trim().toLowerCase();
+        const factor = name === "marginl" || name === "marginr" ? sx : name === "marginv" ? sy : 0;
+        if (!factor) continue;
+        const value = Number(fields[f]);
+        if (Number.isFinite(value) && value !== 0) fields[f] = fmtNum(value * factor);
+      }
+      const eventText = fields.slice(textAt).join(",");
+      lines[i] = prefix + " " + fields.slice(0, textAt).join(",") + "," + scaleEventText(eventText, sx, sy);
       continue;
     }
   }

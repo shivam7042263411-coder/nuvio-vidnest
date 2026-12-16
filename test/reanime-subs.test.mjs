@@ -7,7 +7,7 @@ const { getSubtitles, parseId, parseSubtitleTracks, languageCode, MANIFEST, hand
   "../reanime-subs/core.js"
 );
 const { createServer } = await import("../reanime-subs/index.js");
-const { normalizeAss, isDialogueStyle } = await import("../reanime-subs/normalize.js");
+const { normalizeAss, rescaleAss, isDialogueStyle } = await import("../reanime-subs/normalize.js");
 const { embedAssFont, FONT_NAME } = await import("../reanime-subs/font.js");
 
 function json(value, status = 200) {
@@ -438,6 +438,58 @@ test("style fields follow the file's Format order, not fixed columns", () => {
 
   const fields = normalizeAss(reordered).split("\n").find((l) => l.startsWith("Style: ")).split(",");
   assert.deepEqual(fields, ["Style: Default", "80", "Gandhi Sans", "60", "2"]);
+});
+
+test("rescales a 640x360 script onto the 1920x1080 canvas so players that ignore PlayRes match", () => {
+  const small = [
+    "[Script Info]",
+    "PlayResX: 640",
+    "PlayResY: 360",
+    "[V4+ Styles]",
+    "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
+    "Style: Default,Roboto Medium,27,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,-1,0,0,0,100,100,1,0,1,2,1,2,10,10,20,0",
+    "Style: Signs,Arial,12,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,-1,0,0,0,100,100,0,0,1,1,0,8,30,30,18,0",
+    "[Events]",
+    "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
+    "Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,20,,{\\an8\\pos(320,180)\\fs12\\fsp2\\bord2\\shad1\\xshad2\\yshad1\\blur2\\t(0,500,\\fs10)}Hi",
+    "Dialogue: 0,0:00:02.00,0:00:03.00,Default,,0,0,0,,{\\pos(418,120}malformed",
+    "Dialogue: 0,0:00:03.00,0:00:04.00,Signs,,30,30,18,,{\\p1\\pos(100,200)\\clip(10,20,30,40)}m 0 0 l 10 0 10 20 0 20{\\p0}",
+    "Dialogue: 0,0:00:04.00,0:00:05.00,Signs,,0,0,0,,{\\move(0,360,640,100)\\clip(m 0 0 l 8 0 8 4 0 4)}move"
+  ].join("\n");
+
+  const out = rescaleAss(small);
+  const lines = out.split("\n");
+  assert.ok(lines.includes("PlayResX: 1920"));
+  assert.ok(lines.includes("PlayResY: 1080"));
+  assert.match(lines.find((l) => l.startsWith("Style: Default,")), /^Style: Default,Roboto Medium,81,/, "font size scaled");
+  assert.match(lines.find((l) => l.startsWith("Style: Default,")), /,100,100,3,0,1,6,3,2,30,30,60,0$/);
+  assert.match(lines.find((l) => l.startsWith("Style: Signs,")), /,Arial,36,/, "sign font size scaled");
+  assert.match(lines.find((l) => l.startsWith("Style: Signs,")), /,1,3,0,8,90,90,54,0$/);
+
+  const first = lines.find((l) => l.includes("Hi"));
+  assert.ok(first.includes("\\pos(960,540)"), "position scaled");
+  assert.ok(first.includes("\\fs36\\fsp6\\bord6\\shad3\\xshad6\\yshad3\\blur6"), "override metrics scaled");
+  assert.ok(first.includes("\\t(0,500,\\fs30)"), "animated override metric scaled");
+  assert.ok(first.startsWith("Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,60,"), "event margin scaled");
+
+  const malformed = lines.find((l) => l.includes("malformed"));
+  assert.ok(malformed.includes("\\pos(1254,360"), "malformed pos scaled");
+
+  const drawing = lines.find((l) => l.includes("\\p1\\pos"));
+  assert.ok(drawing.includes("\\pos(300,600)"), "drawing position scaled");
+  assert.ok(drawing.includes("\\clip(30,60,90,120)"), "drawing clip rect scaled");
+  assert.ok(drawing.includes("m 0 0 l 30 0 30 60 0 60"), "drawing vector scaled");
+  assert.ok(drawing.startsWith("Dialogue: 0,0:00:03.00,0:00:04.00,Signs,,90,90,54,"), "sign margins scaled");
+
+  const moved = lines.find((l) => l.includes("move"));
+  assert.ok(moved.includes("\\move(0,1080,1920,300)"), "move path scaled");
+  assert.ok(moved.includes("\\clip(m 0 0 l 24 0 24 12 0 12)"), "vector clip scaled");
+
+  const final = normalizeAss(out).split("\n");
+  assert.match(final.find((l) => l.startsWith("Style: Default,")), /^Style: Default,Gandhi Sans,80,.*,0,0,60,0$/);
+  const dialogue = final.find((l) => l.includes("Hi"));
+  assert.ok(!/\\pos|\\fs|\\fsp|\\bord|\\shad|\\xshad|\\yshad|\\blur|\\an/.test(dialogue));
+  assert.match(final.find((l) => l.startsWith("Style: Signs,")), /,Arial,36,/, "signs stay untouched by normalize");
 });
 
 // libass reads the [Fonts] blob as base64 with the 6-bit alphabet shifted to

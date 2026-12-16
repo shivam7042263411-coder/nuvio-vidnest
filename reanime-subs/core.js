@@ -34,7 +34,7 @@
  * No dependencies: global fetch, AbortController, URL and Response only.
  */
 
-import { normalizeAss } from "./normalize.js";
+import { normalizeAss, rescaleAss } from "./normalize.js";
 import { embedAssFont } from "./font.js";
 
 const REANIME = "https://reanime.cz";
@@ -80,7 +80,7 @@ function allowedSubHost(hostname) {
 
 export const MANIFEST = {
   id: "cz.reanime.subtitles",
-  version: "1.1.7",
+  version: "1.1.8",
   name: "Reanime.cz Subtitles",
   description:
     "ASS/SSA subtitles from Reanime.cz for anime episodes. Resolves Kitsu, MAL, AniList, AniDB, TMDB, TVDB and IMDb ids to Reanime's catalogue.",
@@ -554,7 +554,7 @@ async function subdlResponse(url, env) {
     if (!response.ok) return new Response("", { status: 502 });
     const text = ensureAssHeader(await unzipFirstSubtitle(await response.arrayBuffer()));
     if (!looksLikeAss(text)) return new Response("", { status: 502 });
-    const served = new Response(embedAssFont(normalizeAss(text)), {
+    const served = new Response(embedAssFont(normalizeAss(rescaleAss(text))), {
       headers: {
         "Content-Type": "text/plain; charset=utf-8",
         "Access-Control-Allow-Origin": "*",
@@ -853,7 +853,7 @@ async function subtitleResponse(url) {
     const asked = Number(url.searchParams.get("rate"));
     const rate = asked > 0 && asked !== Infinity ? asked : 1;
     const text = await reanimeSubtitle(target);
-    return new Response(embedAssFont(normalizeAss(retimeAss(text, shift, rate))), {
+    return new Response(embedAssFont(normalizeAss(rescaleAss(retimeAss(text, shift, rate)))), {
       headers: {
         "Content-Type": "text/plain; charset=utf-8",
         "Access-Control-Allow-Origin": "*",
