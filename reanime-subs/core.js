@@ -80,7 +80,7 @@ function allowedSubHost(hostname) {
 
 export const MANIFEST = {
   id: "cz.reanime.subtitles",
-  version: "1.1.10",
+  version: "1.1.11",
   name: "Reanime.cz Subtitles",
   description:
     "ASS/SSA subtitles from Reanime.cz for anime episodes. Resolves Kitsu, MAL, AniList, AniDB, TMDB, TVDB and IMDb ids to Reanime's catalogue.",
@@ -599,7 +599,18 @@ async function reanimeTracks(anilistId, malId, episode) {
   const chosen = [...ass.sort((a, b) => Number(b.isDefault) - Number(a.isDefault)),
                   ...srt.sort((a, b) => Number(b.isDefault) - Number(a.isDefault))];
 
-  return chosen.map((track) => ({
+  // Only list tracks whose file still exists on at least one host. A 404/410
+  // on every candidate means selecting it would just yield an empty subtitle;
+  // transient failures keep the track so a slow host cannot empty the list.
+  const live = await Promise.all(chosen.map(async (track) => {
+    try {
+      return (await subtitleExists(track.url)) ? track : null;
+    } catch (e) {
+      return track;
+    }
+  }));
+
+  return live.filter(Boolean).map((track) => ({
     url: track.url,
     lang: languageCode(track.language),
     label: track.language || "Reanime"
@@ -816,6 +827,48 @@ function ensureAssHeader(text) {
 // same path is still served by fetch2, so a miss on the advertised host is
 // retried there before failing.
 const SUB_FALLBACK = "https://fetch2.subtites4you.com";
+// A listing probe only asks whether the file exists, so a HEAD gets an answer
+// fast; a dead host must not stall the whole subtitle list.
+const PROBE_TIMEOUT_MS = 4000;
+
+// True unless every host that could serve the track answers 404/410.
+async function subtitleExists(href) {
+  const target = new URL(href);
+  const statuses = await Promise.all(
+    subtitleCandidates(target).map(async (candidate) => {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), PROBE_TIMEOUT_MS);
+      try {
+        const response = await fetch(candidate, { method: "HEAD", signal: controller.signal });
+        return response.status;
+      } catch (e) {
+        return 0;
+      } finally {
+        clearTimeout(timer);
+      }
+    })
+  );
+  if (statuses.some((status) => status >= 200 && status < 300)) return true;
+  return !statuses.some((status) => status === 404 || status === 410);
+}
+
+// Every URL that can serve one track, in the order /sub/ tries them. A path
+// with no extension had its .srt stripped so the player sees a clean .ass URL;
+// the real file may only exist with .srt on either host.
+function subtitleCandidates(target) {
+  const hasExt = /\.(ass|ssa|srt)$/i.test(target.pathname);
+  const candidates = [target.href];
+  if (!hasExt) {
+    const srt = new URL(target.href);
+    srt.pathname += ".srt";
+    candidates.push(srt.href);
+  }
+  if (target.origin !== SUB_FALLBACK) {
+    candidates.push(SUB_FALLBACK + target.pathname + target.search);
+    if (!hasExt) candidates.push(SUB_FALLBACK + target.pathname + ".srt" + target.search);
+  }
+  return candidates;
+}
 
 async function reanimeSubtitle(target) {
   const load = async (href) => {
@@ -828,26 +881,15 @@ async function reanimeSubtitle(target) {
     }
     throw new Error("not a subtitle");
   };
-  try {
-    return await load(target.href);
-  } catch (e) {
-    // If the upstream URL has no extension (we stripped .srt for clean .ass URLs),
-    // try appending .srt before failing.
-    if (!/\.(ass|ssa|srt)$/i.test(target.pathname)) {
-      const srtUrl = new URL(target.href);
-      srtUrl.pathname += ".srt";
-      try {
-        return await load(srtUrl.href);
-      } catch (e2) {}
+  let lastError;
+  for (const href of subtitleCandidates(target)) {
+    try {
+      return await load(href);
+    } catch (e) {
+      lastError = e;
     }
-    if (target.origin === SUB_FALLBACK) throw e;
-    // If the upstream URL has no extension (we stripped .srt for clean .ass URLs),
-    // try .srt on the fallback host too.
-    const fallbackPath = !/\.(ass|ssa|srt)$/i.test(target.pathname)
-      ? target.pathname + ".srt" + target.search
-      : target.pathname + target.search;
-    return load(SUB_FALLBACK + fallbackPath);
   }
+  throw lastError;
 }
 
 async function subtitleResponse(url) {

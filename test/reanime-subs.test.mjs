@@ -975,6 +975,47 @@ test("the /sub route appends .srt on the fallback host when the clean URL has no
   }
 });
 
+test("only tracks whose file still exists are listed", async () => {
+  const tracks = [
+    {
+      url: "https://lostdreamland.cc/subtitles/dead/dead_eng_4.ass",
+      language: "English (Dead Track)",
+      format: "ass",
+      isDefault: true
+    },
+    {
+      url: "https://fetch2.subtites4you.com/subtitles/live/live_eng_5.ass",
+      language: "English (Live Track)",
+      format: "ass",
+      isDefault: false
+    }
+  ];
+  const mock = mockFetch([
+    { match: "api.ani.zip", response: () => json({ mappings: { anilist_id: 5, mal_id: 5 } }) },
+    {
+      match: "reanime.cz/api/flix/5/1",
+      response: () => json({ success: true, servers: [{ dataLink: "https://flixcloud.cc/e/dead?v=1" }] })
+    },
+    { match: "flixcloud.cc/e/dead", response: () => embed(tracks) },
+    { match: "lostdreamland.cc", response: () => new Response("", { status: 404 }) },
+    { match: "fetch2.subtites4you.com/subtitles/dead/", response: () => new Response("", { status: 404 }) },
+    { match: "fetch2.subtites4you.com/subtitles/live/", response: () => new Response("", { status: 200 }) }
+  ]);
+
+  try {
+    const subtitles = await getSubtitles("series", "mal:5:1");
+    assert.equal(subtitles.length, 1);
+    assert.equal(subtitles[0].label, "Reanime · English (Live Track)");
+    assert.equal(subtitles[0].url, tracks[1].url);
+    assert.ok(
+      mock.calls.some((call) => call.url === tracks[0].url && call.options.method === "HEAD"),
+      "dead track was probed before being dropped"
+    );
+  } finally {
+    mock.restore();
+  }
+});
+
 test("the /sub route refuses a 200 that is not an ASS script", async () => {
   const mock = mockFetch([
     { match: "fetch2.subtites4you.com", response: () => new Response("<html>not found</html>", { status: 200 }) }
