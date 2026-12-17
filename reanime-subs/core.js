@@ -17,9 +17,9 @@
  *     -> subtitles:[{url:".../<id>_eng_3.ass",language:"English (...)",format:"ass",default:true}, ...]
  *
  * The `?v=N` variants share the same `aid` and the same tracks, so embed pages
- * are deduped by aid. Only English .ass/.ssa full-dialogue tracks are returned:
- * Reanime also lists .srt/.sup, other languages, and signs-only/forced tracks,
- * which are dropped because a player that picks one looks mistimed.
+ * are deduped by aid. Every working English .ass/.ssa track is returned, with
+ * full-dialogue tracks first; Reanime's full English .srt is converted when it
+ * is all that exists. Other languages and .sup tracks are dropped.
  *
  * Ids: Nuvio passes anime catalogue ids as `kitsu:11:45` (value:episode) and
  * TMDB ids as `tmdb:123:2:1` (value:season:episode). ani.zip maps any of those
@@ -80,7 +80,7 @@ function allowedSubHost(hostname) {
 
 export const MANIFEST = {
   id: "cz.reanime.subtitles",
-  version: "1.1.11",
+  version: "1.1.12",
   name: "Reanime.cz Subtitles",
   description:
     "ASS/SSA subtitles from Reanime.cz for anime episodes. Resolves Kitsu, MAL, AniList, AniDB, TMDB, TVDB and IMDb ids to Reanime's catalogue.",
@@ -383,7 +383,6 @@ function shortHash(text) {
 
 const SUBDL_API = "https://api.subdl.com/api/v1/subtitles";
 const SUBDL_FILE = "https://dl.subdl.com";
-const SUBDL_MAX_TRACKS = 3;
 // dl.subdl.com allows 50 downloads per ~8 hours, so it is only touched to serve
 // a track, never to inspect one: rows whose name does not state .ass/.ssa are
 // not listed. Those uploads cannot be verified without spending a download.
@@ -458,7 +457,7 @@ async function subdlTracks(titles, mediaType, season, episode, env) {
     });
   }
 
-  return tracks.slice(0, SUBDL_MAX_TRACKS);
+  return tracks;
 }
 
 // Minimal ZIP reader: first .ass/.ssa entry, stored or deflated.
@@ -570,7 +569,7 @@ async function subdlResponse(url, env) {
   }
 }
 
-// Reanime: English .ass/.ssa full-dialogue tracks for one episode.
+// Reanime: every working English .ass/.ssa track for one episode.
 async function reanimeTracks(anilistId, malId, episode) {
   const links = await playerLinks(anilistId, malId, episode);
   if (!links.length) return [];
@@ -589,15 +588,20 @@ async function reanimeTracks(anilistId, malId, episode) {
     }
   }
 
-  // Keep full dialogue tracks: English .ass/.ssa and .srt (including dubtitles).
-  // Signs/songs/forced/honorifics are never served as dialogue.
+  // Keep every working English .ass/.ssa track, not only the full-dialogue
+  // one: releases often ship several groups' full tracks plus signs/songs or
+  // forced tracks. Full dialogue tracks come first (default flag first), then
+  // the other ASS/SSA tracks, then full-dialogue .srt tracks (dubtitles).
+  const defaultFirst = (a, b) => Number(b.isDefault) - Number(a.isDefault);
   const full = english.filter(isFullTrack);
-  const ass = full.filter(isAss);
+  const fullAss = full.filter(isAss);
   const srt = full.filter(isSrt);
-  // Native .ass dialogue tracks first (default flag first), then .srt tracks
-  // including dubtitles which read the dub script against a sub stream.
-  const chosen = [...ass.sort((a, b) => Number(b.isDefault) - Number(a.isDefault)),
-                  ...srt.sort((a, b) => Number(b.isDefault) - Number(a.isDefault))];
+  const extraAss = english.filter((track) => isAss(track) && !isFullTrack(track));
+  const chosen = [
+    ...fullAss.sort(defaultFirst),
+    ...extraAss.sort(defaultFirst),
+    ...srt.sort(defaultFirst)
+  ];
 
   // Only list tracks whose file still exists on at least one host. A 404/410
   // on every candidate means selecting it would just yield an empty subtitle;
@@ -669,7 +673,7 @@ export async function getSubtitles(mediaType, rawId, origin = "", env = {}) {
     };
   });
 
-  // SubDL is user uploads: show them after the matched Reanime track so the
+  // SubDL is user uploads: show them after the matched Reanime tracks so the
   // player still auto-picks the one that lines up with Reanime's video.
   for (const track of subdl) {
     out.push({

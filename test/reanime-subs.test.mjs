@@ -104,7 +104,7 @@ test("maps a label to a language code and defaults to English", () => {
   assert.equal(languageCode(""), "en");
 });
 
-test("falls back to a signs-only English track when it is all Reanime has", async () => {
+test("lists a signs-only English track when it is all Reanime has", async () => {
   const only = [
     { url: "https://fetch2.subtites4you.com/subtitles/z/z_eng_1.ass", language: "English (Signs & Songs)", format: "ass", isDefault: false }
   ];
@@ -119,7 +119,8 @@ test("falls back to a signs-only English track when it is all Reanime has", asyn
 
   try {
     const subtitles = await getSubtitles("series", "mal:5:1");
-    assert.deepEqual(subtitles, []);
+    assert.equal(subtitles.length, 1);
+    assert.equal(subtitles[0].label, "Reanime · English (Signs & Songs)");
   } finally {
     mock.restore();
   }
@@ -149,7 +150,7 @@ test("falls back to the default English .srt when an episode has no .ass", async
   }
 });
 
-test("resolves a kitsu episode and returns only the English full-dialogue track", async () => {
+test("resolves a kitsu episode and returns every English .ass track plus full .srt", async () => {
   const mock = mockFetch([
     { match: "api.ani.zip", response: () => json({ mappings: { anilist_id: 176496, mal_id: 58567 } }) },
     {
@@ -168,13 +169,18 @@ test("resolves a kitsu episode and returns only the English full-dialogue track"
 
   try {
     const subtitles = await getSubtitles("series", "kitsu:48671:1");
-    assert.equal(subtitles.length, 2);
+    assert.equal(subtitles.length, 4);
+    assert.deepEqual(subtitles.map((track) => track.label), [
+      "Reanime · English (Dialogue)",
+      "Reanime · English (Signs & Songs)",
+      "Reanime · English Forced [MTBB]",
+      "Reanime · English (Dubtitle(AI))"
+    ]);
     assert.equal(subtitles[0].url, ASS_TRACKS[1].url);
     assert.equal(subtitles[0].lang, "en");
-    assert.equal(subtitles[0].label, "Reanime · English (Dialogue)");
     assert.ok(/\.ass$/.test(subtitles[0].url));
-    assert.equal(subtitles[1].label, "Reanime · English (Dubtitle(AI))");
-    assert.ok(/\.srt$/.test(subtitles[1].url));
+    assert.equal(subtitles[3].label, "Reanime · English (Dubtitle(AI))");
+    assert.ok(/\.srt$/.test(subtitles[3].url));
 
     const flix = mock.calls.find((call) => call.url.includes("/api/flix/"));
     assert.ok(flix.url.includes("/api/flix/176496/1?mal=58567"));
@@ -198,7 +204,7 @@ test("uses an AniList id directly, without a mapping hop", async () => {
 
   try {
     const subtitles = await getSubtitles("anime", "anilist:21:1");
-    assert.equal(subtitles.length, 2);
+    assert.equal(subtitles.length, 4);
     assert.ok(!mock.calls.some((call) => call.url.includes("api.ani.zip")));
   } finally {
     mock.restore();
@@ -230,7 +236,7 @@ test("walks the Kitsu sequel chain for a TMDB season above 1", async () => {
 
   try {
     const subtitles = await getSubtitles("series", "tmdb:127532:2:1");
-    assert.equal(subtitles.length, 2);
+    assert.equal(subtitles.length, 4);
     assert.ok(mock.calls.some((call) => call.url.includes("/api/flix/176496/1?mal=58567")));
     assert.ok(mock.calls.some((call) => call.url.includes("filter%5Brole%5D=sequel")));
   } finally {
@@ -340,7 +346,7 @@ test("serves the manifest and the subtitle route", async () => {
 
     const response = await get("/subtitles/series/kitsu%3A48671%3A1.json");
     assert.equal(response.status, 200);
-    assert.equal(JSON.parse(response.body).subtitles.length, 2);
+    assert.equal(JSON.parse(response.body).subtitles.length, 4);
   } finally {
     await new Promise((resolve) => server.close(resolve));
     mock.restore();
@@ -536,15 +542,17 @@ test("reanime urls are served through the /sub proxy when an origin is known", a
 
   try {
     const subtitles = await getSubtitles("series", "kitsu:48671:1", "https://addon.test");
-    assert.equal(subtitles.length, 2);
-    assert.ok(subtitles[0].url.startsWith("https://addon.test/sub/"));
-    assert.ok(subtitles[0].url.endsWith(".ass"));
+    assert.equal(subtitles.length, 4);
+    for (const track of subtitles) {
+      assert.ok(track.url.startsWith("https://addon.test/sub/"));
+      assert.ok(track.url.endsWith(".ass"));
+    }
     const encoded = subtitles[0].url.slice("https://addon.test/sub/".length, -".ass".length);
     assert.equal(decodeURIComponent(encoded), ASS_TRACKS[1].url);
-    assert.ok(subtitles[1].url.startsWith("https://addon.test/sub/"));
-    assert.ok(subtitles[1].url.endsWith(".ass"));
     const encoded2 = subtitles[1].url.slice("https://addon.test/sub/".length, -".ass".length);
-    assert.equal(decodeURIComponent(encoded2), ASS_TRACKS[4].url.replace(/\.srt$/i, ""));
+    assert.equal(decodeURIComponent(encoded2), ASS_TRACKS[0].url);
+    const encodedDub = subtitles[3].url.slice("https://addon.test/sub/".length, -".ass".length);
+    assert.equal(decodeURIComponent(encodedDub), ASS_TRACKS[4].url.replace(/\.srt$/i, ""));
   } finally {
     mock.restore();
   }
@@ -708,12 +716,14 @@ test("SubDL tracks are listed and labelled, after the matched Reanime one", asyn
 
   try {
     const subs = await getSubtitles("series", "anilist:113415:1", "https://addon.test", { SUBDL_API_KEY: "k" });
-    assert.equal(subs.length, 3, "Reanime returns 2 tracks + 1 SubDL");
+    assert.equal(subs.length, 5, "Reanime returns 4 tracks + 1 SubDL");
     assert.equal(subs[0].label, "Reanime · English (Dialogue)");
-    assert.equal(subs[1].label, "Reanime · English (Dubtitle(AI))");
-    assert.equal(subs[2].label, "SubDL · English (Jujutsu Kaisen - 01 [1080p])");
-    assert.equal(subs[2].url, "https://addon.test/subdl/111-222.ass");
-    assert.ok(!subs[1].url.includes("api_key"), "the key never reaches the player");
+    assert.equal(subs[1].label, "Reanime · English (Signs & Songs)");
+    assert.equal(subs[2].label, "Reanime · English Forced [MTBB]");
+    assert.equal(subs[3].label, "Reanime · English (Dubtitle(AI))");
+    assert.equal(subs[4].label, "SubDL · English (Jujutsu Kaisen - 01 [1080p])");
+    assert.equal(subs[4].url, "https://addon.test/subdl/111-222.ass");
+    assert.ok(!subs[4].url.includes("api_key"), "the key never reaches the player");
 
     const asked = mock.calls.find((call) => call.url.includes("api.subdl.com"));
     assert.ok(asked.url.includes("type=tv") && asked.url.includes("episode_number=1") && asked.url.includes("season_number=1"));
@@ -722,6 +732,40 @@ test("SubDL tracks are listed and labelled, after the matched Reanime one", asyn
       !mock.calls.some((call) => call.url.includes("dl.subdl.com")),
       "a row that names the .ass is trusted; no archive is downloaded to check it"
     );
+  } finally {
+    mock.restore();
+  }
+});
+
+test("more than three SubDL .ass rows are all listed", async () => {
+  const rows = Array.from({ length: 5 }, (_, i) => ({
+    name: "J.K.E01." + (i + 1) + ".en.ass",
+    release_name: "Jujutsu Kaisen - 01 [" + (i + 1) + "080p]",
+    episode: 1,
+    episode_from: 1,
+    episode_end: 1,
+    url: "/subtitle/" + (i + 10) + "-" + (i + 20) + ".zip"
+  }));
+  const mock = mockFetch([
+    { match: "api.ani.zip", response: () => json({ titles: { en: "Jujutsu Kaisen" } }) },
+    {
+      match: "reanime.cz/api/flix/113415/1",
+      response: () => json({ success: true, servers: [{ dataLink: "https://flixcloud.cc/e/jjk?v=1" }] })
+    },
+    { match: "flixcloud.cc/e/jjk", response: () => embed(ASS_TRACKS) },
+    { match: "api.subdl.com", response: () => json({ subtitles: rows }) },
+    { match: "lostdreamland.cc", response: () => new Response("", { status: 404 }) },
+    {
+      match: "fetch2.subtites4you.com/subtitles/abc/",
+      response: () => new Response("", { status: 200 })
+    }
+  ]);
+  try {
+    const subs = await getSubtitles("series", "anilist:113415:1", "https://addon.test", { SUBDL_API_KEY: "k" });
+    const subdl = subs.filter((track) => track.label.startsWith("SubDL · "));
+    assert.equal(subdl.length, 5);
+    assert.equal(subdl[0].url, "https://addon.test/subdl/10-20.ass");
+    assert.equal(subdl[4].url, "https://addon.test/subdl/14-24.ass");
   } finally {
     mock.restore();
   }
@@ -737,7 +781,7 @@ test("no SubDL key means no SubDL track and no extra request", async () => {
   ]);
   try {
     const subs = await getSubtitles("series", "anilist:113415:1", "https://addon.test", {});
-    assert.equal(subs.length, 2);
+    assert.equal(subs.length, 4);
     assert.ok(!mock.calls.some((call) => call.url.includes("subdl")));
   } finally {
     mock.restore();
@@ -770,7 +814,7 @@ test("SubDL batches are not mistaken for the requested episode", async () => {
   ]);
   try {
     const subs = await getSubtitles("series", "anilist:113415:1", "https://addon.test", { SUBDL_API_KEY: "k" });
-    assert.equal(subs.length, 2, "only Reanime is left: batches and srt-only uploads are skipped");
+    assert.equal(subs.length, 4, "only Reanime is left: batches and srt-only uploads are skipped");
   } finally {
     mock.restore();
   }
@@ -829,7 +873,7 @@ test("a .zip-named row is not listed: verifying it would cost a download", async
   ]);
   try {
     const subs = await getSubtitles("series", "anilist:113415:1", "https://addon.test", { SUBDL_API_KEY: "k" });
-    assert.equal(subs.length, 2, "only Reanime is left");
+    assert.equal(subs.length, 4, "only Reanime is left");
     assert.ok(!mock.calls.some((call) => call.url.includes("dl.subdl.com")), "nothing was downloaded to find out");
   } finally {
     mock.restore();
@@ -856,7 +900,7 @@ test("a SubDL row that names the .srt is dropped without any download", async ()
   ]);
   try {
     const subs = await getSubtitles("series", "anilist:113415:1", "https://addon.test", { SUBDL_API_KEY: "k" });
-    assert.equal(subs.length, 2);
+    assert.equal(subs.length, 4);
     assert.ok(!mock.calls.some((call) => call.url.includes("dl.subdl.com")));
   } finally {
     mock.restore();
@@ -912,7 +956,7 @@ test("a 429 from SubDL hides its tracks until the window resets", async () => {
     assert.equal(served.status, 502);
 
     const subs = await getSubtitles("series", "anilist:113415:1", "https://addon.test", { SUBDL_API_KEY: "k" });
-    assert.equal(subs.length, 2, "no SubDL track is offered while the quota is spent");
+    assert.equal(subs.length, 4, "no SubDL track is offered while the quota is spent");
     assert.ok(!mock.calls.some((call) => call.url.includes("api.subdl.com")), "the search is skipped too");
   } finally {
     mock.restore();
