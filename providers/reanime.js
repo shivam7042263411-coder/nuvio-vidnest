@@ -229,7 +229,19 @@ async function searchSlugs(title) {
     while ((m = re.exec(html))) {
         if (slugs.indexOf(m[1]) === -1) slugs.push(m[1]);
     }
-    return slugs;
+    // The page appends recommendation cards after the real hits. Keep slugs
+    // that start with the searched title so those cards cannot crowd out the
+    // show's own season pages before the watch-page check runs.
+    var base = String(title || "")
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, "-")
+        .replace(/^-+|-+$/g, "");
+    if (!base) return slugs;
+    var matched = [];
+    for (var i = 0; i < slugs.length; i++) {
+        if (slugs[i].indexOf(base) === 0) matched.push(slugs[i]);
+    }
+    return matched.length ? matched : slugs;
 }
 
 /** Slug markers first ("...-season-2"), so a blind first page is rarely wrong. */
@@ -265,17 +277,22 @@ async function watchInfo(slug) {
             var m = region.match(re);
             return m ? toInt(m[1], 0) : 0;
         }
-        var seasonMatch = region.match(/external_seasons\s*:\s*\{[^}]*?tmdb\s*:\s*(\d+)/);
+        var external = region.match(/external_seasons\s*:\s*(\{[^}]*\})/);
+        var ext = external ? external[1] : "";
+        var tmdbSeason = ext.match(/tmdb\s*:\s*(\d+)/);
+        var tvdbSeason = ext.match(/tvdb\s*:\s*(\d+)/);
         return {
             slug: slug,
             tmdbId: num(/(?:themoviedb_id|"themoviedb_id")\s*:\s*(\d+)/),
             anilist: num(/(?:anilist_id|"anilist_id")\s*:\s*(\d+)/),
             mal: num(/(?:mal_id|"mal_id")\s*:\s*(\d+)/),
-            season: seasonMatch ? toInt(seasonMatch[1], 0) : null
+            season: tmdbSeason ? toInt(tmdbSeason[1], 0) : null,
+            tvdbSeason: tvdbSeason ? toInt(tvdbSeason[1], 0) : 0,
+            episodesTotal: num(/episodes_total\s*:\s*(\d+)/)
         };
     } catch (e) {
         console.error("[reanime] watchInfo error for " + slug + ": " + (e && e.message));
-        return { slug: slug, tmdbId: 0, anilist: 0, mal: 0, season: null };
+        return { slug: slug, tmdbId: 0, anilist: 0, mal: 0, season: null, tvdbSeason: 0, episodesTotal: 0 };
     }
 }
 
@@ -291,11 +308,11 @@ async function findEntry(info, season, episode, isMovie) {
         } catch (e) {
             console.error("[reanime] search failed for " + titles[t] + ": " + (e && e.message));
         }
-        if (slugs.length >= 12) break;
+        if (slugs.length >= 4) break;
     }
 
     var wanted = orderCandidates(slugs, season).slice(0, MAX_CANDIDATE_PAGES);
-    var candidates = [];
+    var matched = [];
     for (var n = 0; n < wanted.length; n++) {
         var w;
         try {
@@ -304,35 +321,91 @@ async function findEntry(info, season, episode, isMovie) {
             console.error("[reanime] watch page failed for " + wanted[n] + ": " + (e && e.message));
             continue;
         }
+        // The flix API needs the AniList id; a MAL-only page cannot serve.
         if (!w.anilist) continue;
-
-        if (w.tmdbId && info.tmdbId && String(w.tmdbId) !== String(info.tmdbId)) {
-            var mainTmdb = String(info.tmdbId);
-            var entryTmdb = String(w.tmdbId);
-        }
-
-        if (isMovie) candidates.push({ anilist: w.anilist, mal: w.mal, episode: 1, slug: w.slug, tmdb: w.tmdbId, season: w.season });
-
-        var seasonOk = w.season === toInt(season, 1);
-        if (!seasonOk && w.tmdbId && info.tmdbId && String(w.tmdbId) !== String(info.tmdbId)) {
-            seasonOk = true;
-        }
-        if (seasonOk) {
-            candidates.push({ anilist: w.anilist, mal: w.mal, episode: toInt(episode, 1), slug: w.slug, tmdb: w.tmdbId, season: w.season });
-        }
-        if (w.season === 0) {
-            var absolute = absoluteEpisodeFrom(info.seasons, toInt(season, 1), toInt(episode, 1));
-            candidates.push({
-                anilist: w.anilist,
-                mal: w.mal,
-                episode: absolute || toInt(episode, 1),
-                slug: w.slug,
-                tmdb: w.tmdbId,
-                season: w.season
-            });
-        }
+        // Search returns recommendations and spin-offs too. Never fall back to
+        // a different show's watch page: it would play that show as this episode.
+        if (info.tmdbId && String(w.tmdbId) !== String(info.tmdbId)) continue;
+        matched.push({ w: w, order: n });
     }
-    return candidates;
+
+    if (isMovie) {
+        return matched.map(function (m) {
+            var w = m.w;
+            return { anilist: w.anilist, mal: w.mal, episode: 1, slug: w.slug, tmdb: w.tmdbId, season: w.season };
+        });
+    }
+
+    var requestedSeason = toInt(season, 1);
+    var requestedEpisode = toInt(episode, 1);
+    var exact = [];
+    var whole = [];
+    for (var j = 0; j < matched.length; j++) {
+        var mw = matched[j].w;
+        if (mw.season === requestedSeason) exact.push(matched[j]);
+        else if (mw.season === 0) whole.push(matched[j]);
+    }
+
+    if (exact.length > 0) {
+        // Split-cour shows can put a whole TMDB season across several Reanime
+        // pages (Apothecary Diaries). When more than one page matches or TMDB
+        // counts more episodes than this page holds, map the TMDB episode by
+        // adding each page's episode count in TVDB order so episode 25/49
+        // resolve to the local episode 1 of the next cour.
+        var tmdbCount = 0;
+        for (var si = 0; si < (info.seasons || []).length; si++) {
+            if (info.seasons[si].n === requestedSeason) tmdbCount = toInt(info.seasons[si].c, 0);
+        }
+        var exactTotal = 0;
+        for (var k = 0; k < exact.length; k++) exactTotal += toInt(exact[k].w.episodesTotal, 0);
+        var merged = exact.length > 1 || (tmdbCount > 0 && exactTotal > 0 && tmdbCount > exactTotal);
+        if (merged) {
+            var ordered = matched.filter(function (m) {
+                return m.w.season !== 0;
+            }).sort(function (a, b) {
+                var ka = a.w.tvdbSeason || a.w.season || 0;
+                var kb = b.w.tvdbSeason || b.w.season || 0;
+                if (ka !== kb) return ka - kb;
+                return a.order - b.order;
+            });
+            var offset = 0;
+            for (var o = 0; o < ordered.length; o++) {
+                var ow = ordered[o].w;
+                var count = ow.episodesTotal;
+                if (!(count > 0)) continue;
+                if (requestedEpisode > offset && requestedEpisode <= offset + count) {
+                    return [{
+                        anilist: ow.anilist,
+                        mal: ow.mal,
+                        episode: requestedEpisode - offset,
+                        slug: ow.slug,
+                        tmdb: ow.tmdbId,
+                        season: ow.season
+                    }];
+                }
+                offset += count;
+            }
+        }
+        return exact.map(function (m) {
+            var w = m.w;
+            return { anilist: w.anilist, mal: w.mal, episode: requestedEpisode, slug: w.slug, tmdb: w.tmdbId, season: w.season };
+        });
+    }
+
+    // One entry can span the whole show (One Piece), where episodes are numbered
+    // continuously. Only use it when no season entry matched.
+    var absolute = absoluteEpisodeFrom(info.seasons, requestedSeason, requestedEpisode);
+    return whole.map(function (m) {
+        var w = m.w;
+        return {
+            anilist: w.anilist,
+            mal: w.mal,
+            episode: absolute || requestedEpisode,
+            slug: w.slug,
+            tmdb: w.tmdbId,
+            season: w.season
+        };
+    });
 }
 
 // ---------------------------------------------------------------------------
@@ -788,7 +861,8 @@ async function getStreams(tmdbId, mediaType, season, episode) {
                 }
                 if (hasSub && hasDub) break;
             }
-            if (hasSub && hasDub) break;
+            // Once this entry returned streams, never borrow another candidate.
+            if (results.length > 0) break;
         }
     } catch (e) {
         console.error("[reanime] getStreams error:", (e && e.message) || e, (e && e.stack) || "");
