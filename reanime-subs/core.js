@@ -80,7 +80,7 @@ function allowedSubHost(hostname) {
 
 export const MANIFEST = {
   id: "cz.reanime.subtitles",
-  version: "1.1.9",
+  version: "1.1.10",
   name: "Reanime.cz Subtitles",
   description:
     "ASS/SSA subtitles from Reanime.cz for anime episodes. Resolves Kitsu, MAL, AniList, AniDB, TMDB, TVDB and IMDb ids to Reanime's catalogue.",
@@ -841,7 +841,12 @@ async function reanimeSubtitle(target) {
       } catch (e2) {}
     }
     if (target.origin === SUB_FALLBACK) throw e;
-    return load(SUB_FALLBACK + target.pathname + target.search);
+    // If the upstream URL has no extension (we stripped .srt for clean .ass URLs),
+    // try .srt on the fallback host too.
+    const fallbackPath = !/\.(ass|ssa|srt)$/i.test(target.pathname)
+      ? target.pathname + ".srt" + target.search
+      : target.pathname + target.search;
+    return load(SUB_FALLBACK + fallbackPath);
   }
 }
 

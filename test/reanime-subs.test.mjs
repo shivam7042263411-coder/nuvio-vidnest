@@ -950,6 +950,31 @@ test("the /sub route falls back to the CDN when the advertised host 404s", async
   }
 });
 
+test("the /sub route appends .srt on the fallback host when the clean URL has no extension", async () => {
+  const mock = mockFetch([
+    { match: "lostdreamland.cc", response: () => new Response('{"error":"Item not found"}', { status: 404 }) },
+    {
+      match: "fetch2.subtites4you.com/subtitles/abc/abc_eng_5.srt",
+      response: () => new Response(SRT_SAMPLE, { status: 200 })
+    }
+  ]);
+  try {
+    const response = await handleRequest(
+      new Request("https://addon.test/sub/" + encodeURIComponent("https://lostdreamland.cc/subtitles/abc/abc_eng_5") + ".ass")
+    );
+    assert.equal(response.status, 200);
+    const body = await response.text();
+    assert.ok(body.includes("Style: Default,Gandhi Sans,80,"));
+    assert.ok(body.includes("General Kenobi"));
+    assert.ok(
+      mock.calls.some((call) => call.url === "https://fetch2.subtites4you.com/subtitles/abc/abc_eng_5.srt"),
+      "fallback requested the .srt file"
+    );
+  } finally {
+    mock.restore();
+  }
+});
+
 test("the /sub route refuses a 200 that is not an ASS script", async () => {
   const mock = mockFetch([
     { match: "fetch2.subtites4you.com", response: () => new Response("<html>not found</html>", { status: 200 }) }
