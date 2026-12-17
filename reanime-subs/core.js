@@ -18,7 +18,8 @@
  *
  * The `?v=N` variants share the same `aid` and the same tracks, so embed pages
  * are deduped by aid. Every working English .ass/.ssa track is returned, with
- * full-dialogue tracks first; Reanime's full English .srt is converted when it
+ * full-dialogue tracks first; signs/forced/honorific companions are merged into
+ * their release's full track. Reanime's full English .srt is converted when it
  * is all that exists. Other languages and .sup tracks are dropped.
  *
  * Ids: Nuvio passes anime catalogue ids as `kitsu:11:45` (value:episode) and
@@ -34,7 +35,7 @@
  * No dependencies: global fetch, AbortController, URL and Response only.
  */
 
-import { normalizeAss, rescaleAss } from "./normalize.js";
+import { normalizeAss, rescaleAss, mergeAss } from "./normalize.js";
 import { embedAssFont } from "./font.js";
 
 const REANIME = "https://reanime.cz";
@@ -80,7 +81,7 @@ function allowedSubHost(hostname) {
 
 export const MANIFEST = {
   id: "cz.reanime.subtitles",
-  version: "1.1.12",
+  version: "1.1.13",
   name: "Reanime.cz Subtitles",
   description:
     "ASS/SSA subtitles from Reanime.cz for anime episodes. Resolves Kitsu, MAL, AniList, AniDB, TMDB, TVDB and IMDb ids to Reanime's catalogue.",
@@ -359,10 +360,56 @@ export function isEnglish(label) {
 // Signs/songs/forced/honorific tracks only cover OP/ED and on-screen text. A
 // player that picks one looks mistimed: no dialogue, text at odd moments. Full
 // dialogue tracks carry the whole episode.
-const PARTIAL_TRACK = /\b(forced|signs?|songs?|honorific|karaoke|lyrics?)\b/i;
+const PARTIAL_TRACK = /\b(forced|signs?|songs?|honorifics?|karaoke|lyrics?|episode\s+name|title)\b/i;
 
 export function isFullTrack(track) {
   return !PARTIAL_TRACK.test(String((track && track.language) || ""));
+}
+
+// Words that name the kind of track, not the release/group it came from.
+const TRACK_WORDS = new Set([
+  "english", "full", "subtitles", "subtitle", "subs", "sub", "dialogue",
+  "signs", "sign", "songs", "song", "forced", "honorific", "honorifics",
+  "karaoke", "lyrics", "lyric", "track", "episode", "name", "language",
+  "enm", "typeset", "insert", "credits", "credit", "screen", "text",
+  "dubtitle", "ai"
+]);
+
+// Tokens that identify which release/group a track belongs to, so a "Signs &
+// Songs [MTBB]" companion is merged into "English [MTBB]" and not into another
+// group's track.
+function releaseTokens(label) {
+  const words = String(label || "")
+    .toLowerCase()
+    .replace(/^english\b/i, " ")
+    .split(/[^a-z0-9]+/)
+    .filter((word) => word.length >= 2 && !/^\d+$/.test(word) && !TRACK_WORDS.has(word));
+  return new Set(words);
+}
+
+function mergeBasesFor(partial, bases) {
+  if (!bases.length) return [];
+  const want = releaseTokens(partial.language);
+  if (!want.size) return bases;
+  const scored = bases
+    .map((base) => {
+      const have = releaseTokens(base.language);
+      let overlap = 0;
+      for (const token of want) if (have.has(token)) overlap += 1;
+      return { base, overlap, extra: have.size - overlap };
+    })
+    .filter((entry) => entry.overlap > 0);
+  if (!scored.length) {
+    // A generic full track ("English (Dialogue)") has no release token, so any
+    // partial track can belong to it. Otherwise pair only with a sole base.
+    const generic = bases.filter((base) => !releaseTokens(base.language).size);
+    if (generic.length) return generic;
+    return bases.length === 1 ? bases : [];
+  }
+  const most = Math.max(...scored.map((entry) => entry.overlap));
+  const best = scored.filter((entry) => entry.overlap === most);
+  const fewestExtra = Math.min(...best.map((entry) => entry.extra));
+  return best.filter((entry) => entry.extra === fewestExtra).map((entry) => entry.base);
 }
 
 function shortHash(text) {
@@ -580,42 +627,57 @@ async function reanimeTracks(anilistId, malId, episode) {
 
   const seen = new Set();
   const english = [];
+  const honorificLabel = /^language\s*\(enm\)\s*\(.*\bhonorific/i;
   for (const page of pages) {
     for (const track of parseSubtitleTracks(page)) {
-      if ((!isAss(track) && !isSrt(track)) || !isEnglish(track.language) || seen.has(track.url)) continue;
+      const wantedLabel = isEnglish(track.language) || honorificLabel.test(String(track.language || "").trim());
+      if ((!isAss(track) && !isSrt(track)) || !wantedLabel || seen.has(track.url)) continue;
       seen.add(track.url);
       english.push(track);
     }
   }
 
-  // Keep every working English .ass/.ssa track, not only the full-dialogue
-  // one: releases often ship several groups' full tracks plus signs/songs or
-  // forced tracks. Full dialogue tracks come first (default flag first), then
-  // the other ASS/SSA tracks, then full-dialogue .srt tracks (dubtitles).
+  // Every working English .ass/.ssa track is listed, with full-dialogue tracks
+  // first (default flag first), then any standalone partial ASS/SSA tracks,
+  // then full-dialogue .srt tracks (dubtitles). Signs/forced/honorific tracks
+  // are merged into their release's full track instead of being listed alone,
+  // so one track carries dialogue + signs + honorifics.
   const defaultFirst = (a, b) => Number(b.isDefault) - Number(a.isDefault);
   const full = english.filter(isFullTrack);
-  const fullAss = full.filter(isAss);
-  const srt = full.filter(isSrt);
-  const extraAss = english.filter((track) => isAss(track) && !isFullTrack(track));
-  const chosen = [
-    ...fullAss.sort(defaultFirst),
-    ...extraAss.sort(defaultFirst),
-    ...srt.sort(defaultFirst)
+  const fullAss = full.filter(isAss).sort(defaultFirst);
+  const srt = full.filter(isSrt).sort(defaultFirst);
+  const partialAss = english
+    .filter((track) => isAss(track) && !isFullTrack(track))
+    .sort(defaultFirst);
+  const bases = [...fullAss, ...srt];
+  const merges = new Map(bases.map((base) => [base, []]));
+  const mergedPartials = new Set();
+  for (const partial of partialAss) {
+    const targets = mergeBasesFor(partial, bases);
+    for (const base of targets) merges.get(base).push(partial);
+    if (targets.length) mergedPartials.add(partial);
+  }
+
+  const entries = [
+    ...fullAss.map((track) => ({ track, merge: merges.get(track) })),
+    ...partialAss.filter((track) => !mergedPartials.has(track)).map((track) => ({ track, merge: [] })),
+    ...srt.map((track) => ({ track, merge: merges.get(track) }))
   ];
 
   // Only list tracks whose file still exists on at least one host. A 404/410
   // on every candidate means selecting it would just yield an empty subtitle;
   // transient failures keep the track so a slow host cannot empty the list.
-  const live = await Promise.all(chosen.map(async (track) => {
+  const live = await Promise.all(entries.map(async (entry) => {
     try {
-      return (await subtitleExists(track.url)) ? track : null;
+      return (await subtitleExists(entry.track.url)) ? entry : null;
     } catch (e) {
-      return track;
+      return entry;
     }
   }));
 
-  return live.filter(Boolean).map((track) => ({
+  return live.filter(Boolean).map(({ track, merge }) => ({
     url: track.url,
+    merge: merge.map((extra) => extra.url),
     lang: languageCode(track.language),
     label: track.language || "Reanime"
   }));
@@ -663,11 +725,17 @@ export async function getSubtitles(mediaType, rawId, origin = "", env = {}) {
     // Native .ass/.ssa tracks keep their extension. /sub/ appends .srt if needed.
     const cleanPath = urlPath.replace(/\.srt$/i, "");
     const ext = ".ass";
+    let url = origin ? origin + "/sub/" + encodeURIComponent(cleanPath) + ext : track.url;
+    if (origin && track.merge && track.merge.length) {
+      const params = new URLSearchParams();
+      for (const extra of track.merge) params.append("merge", extra);
+      url += "?" + params.toString();
+    }
     return {
       id: "reanime-" + shortHash(track.url),
       // Served through this addon so normalizeAss() can fix position and size
       // before the player renders it.
-      url: origin ? origin + "/sub/" + encodeURIComponent(cleanPath) + ext : track.url,
+      url,
       lang: track.lang,
       label: "Reanime · " + track.label
     };
@@ -902,11 +970,27 @@ async function subtitleResponse(url) {
     const upstream = decodeURIComponent(pathname.slice("/sub/".length).replace(/\.(ass|ssa|srt)$/i, ""));
     const target = new URL(upstream);
     if (!allowedSubHost(target.hostname)) return new Response("", { status: 400 });
+    const extras = [];
+    for (const raw of url.searchParams.getAll("merge")) {
+      try {
+        const extra = new URL(raw);
+        if (allowedSubHost(extra.hostname)) extras.push(extra);
+      } catch (e) {}
+    }
     const shift = Number(url.searchParams.get("shift")) || 0;
     const asked = Number(url.searchParams.get("rate"));
     const rate = asked > 0 && asked !== Infinity ? asked : 1;
-    const text = await reanimeSubtitle(target);
-    return new Response(embedAssFont(normalizeAss(rescaleAss(retimeAss(text, shift, rate)))), {
+    const baseText = await reanimeSubtitle(target);
+    const merged = extras.length
+      ? Promise.allSettled(extras.map((extra) => reanimeSubtitle(extra)))
+      : Promise.resolve([]);
+    const extrasSettled = await merged;
+    const texts = [rescaleAss(baseText)];
+    for (const result of extrasSettled) {
+      if (result.status === "fulfilled") texts.push(rescaleAss(result.value));
+    }
+    const combined = texts.length > 1 ? mergeAss(texts[0], texts.slice(1)) : texts[0];
+    return new Response(embedAssFont(normalizeAss(retimeAss(combined, shift, rate))), {
       headers: {
         "Content-Type": "text/plain; charset=utf-8",
         "Access-Control-Allow-Origin": "*",

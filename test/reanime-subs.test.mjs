@@ -7,7 +7,7 @@ const { getSubtitles, parseId, parseSubtitleTracks, languageCode, MANIFEST, hand
   "../reanime-subs/core.js"
 );
 const { createServer } = await import("../reanime-subs/index.js");
-const { normalizeAss, rescaleAss, isDialogueStyle } = await import("../reanime-subs/normalize.js");
+const { normalizeAss, rescaleAss, mergeAss, isDialogueStyle } = await import("../reanime-subs/normalize.js");
 const { embedAssFont, FONT_NAME } = await import("../reanime-subs/font.js");
 
 function json(value, status = 200) {
@@ -150,7 +150,7 @@ test("falls back to the default English .srt when an episode has no .ass", async
   }
 });
 
-test("resolves a kitsu episode and returns every English .ass track plus full .srt", async () => {
+test("resolves a kitsu episode, merging signs/forced into the full tracks", async () => {
   const mock = mockFetch([
     { match: "api.ani.zip", response: () => json({ mappings: { anilist_id: 176496, mal_id: 58567 } }) },
     {
@@ -169,18 +169,16 @@ test("resolves a kitsu episode and returns every English .ass track plus full .s
 
   try {
     const subtitles = await getSubtitles("series", "kitsu:48671:1");
-    assert.equal(subtitles.length, 4);
+    assert.equal(subtitles.length, 2);
     assert.deepEqual(subtitles.map((track) => track.label), [
       "Reanime · English (Dialogue)",
-      "Reanime · English (Signs & Songs)",
-      "Reanime · English Forced [MTBB]",
       "Reanime · English (Dubtitle(AI))"
     ]);
     assert.equal(subtitles[0].url, ASS_TRACKS[1].url);
     assert.equal(subtitles[0].lang, "en");
     assert.ok(/\.ass$/.test(subtitles[0].url));
-    assert.equal(subtitles[3].label, "Reanime · English (Dubtitle(AI))");
-    assert.ok(/\.srt$/.test(subtitles[3].url));
+    assert.equal(subtitles[1].label, "Reanime · English (Dubtitle(AI))");
+    assert.ok(/\.srt$/.test(subtitles[1].url));
 
     const flix = mock.calls.find((call) => call.url.includes("/api/flix/"));
     assert.ok(flix.url.includes("/api/flix/176496/1?mal=58567"));
@@ -204,7 +202,7 @@ test("uses an AniList id directly, without a mapping hop", async () => {
 
   try {
     const subtitles = await getSubtitles("anime", "anilist:21:1");
-    assert.equal(subtitles.length, 4);
+    assert.equal(subtitles.length, 2);
     assert.ok(!mock.calls.some((call) => call.url.includes("api.ani.zip")));
   } finally {
     mock.restore();
@@ -236,7 +234,7 @@ test("walks the Kitsu sequel chain for a TMDB season above 1", async () => {
 
   try {
     const subtitles = await getSubtitles("series", "tmdb:127532:2:1");
-    assert.equal(subtitles.length, 4);
+    assert.equal(subtitles.length, 2);
     assert.ok(mock.calls.some((call) => call.url.includes("/api/flix/176496/1?mal=58567")));
     assert.ok(mock.calls.some((call) => call.url.includes("filter%5Brole%5D=sequel")));
   } finally {
@@ -346,7 +344,7 @@ test("serves the manifest and the subtitle route", async () => {
 
     const response = await get("/subtitles/series/kitsu%3A48671%3A1.json");
     assert.equal(response.status, 200);
-    assert.equal(JSON.parse(response.body).subtitles.length, 4);
+    assert.equal(JSON.parse(response.body).subtitles.length, 2);
   } finally {
     await new Promise((resolve) => server.close(resolve));
     mock.restore();
@@ -542,17 +540,177 @@ test("reanime urls are served through the /sub proxy when an origin is known", a
 
   try {
     const subtitles = await getSubtitles("series", "kitsu:48671:1", "https://addon.test");
-    assert.equal(subtitles.length, 4);
+    assert.equal(subtitles.length, 2);
     for (const track of subtitles) {
       assert.ok(track.url.startsWith("https://addon.test/sub/"));
-      assert.ok(track.url.endsWith(".ass"));
+      assert.ok(new URL(track.url).pathname.endsWith(".ass"));
     }
-    const encoded = subtitles[0].url.slice("https://addon.test/sub/".length, -".ass".length);
-    assert.equal(decodeURIComponent(encoded), ASS_TRACKS[1].url);
-    const encoded2 = subtitles[1].url.slice("https://addon.test/sub/".length, -".ass".length);
-    assert.equal(decodeURIComponent(encoded2), ASS_TRACKS[0].url);
-    const encodedDub = subtitles[3].url.slice("https://addon.test/sub/".length, -".ass".length);
-    assert.equal(decodeURIComponent(encodedDub), ASS_TRACKS[4].url.replace(/\.srt$/i, ""));
+    const first = new URL(subtitles[0].url);
+    assert.equal(decodeURIComponent(first.pathname.slice("/sub/".length, -".ass".length)), ASS_TRACKS[1].url);
+    assert.deepEqual(first.searchParams.getAll("merge"), [ASS_TRACKS[0].url, ASS_TRACKS[2].url]);
+    const second = new URL(subtitles[1].url);
+    assert.equal(
+      decodeURIComponent(second.pathname.slice("/sub/".length, -".ass".length)),
+      ASS_TRACKS[4].url.replace(/\.srt$/i, "")
+    );
+    assert.deepEqual(second.searchParams.getAll("merge"), [ASS_TRACKS[0].url, ASS_TRACKS[2].url]);
+  } finally {
+    mock.restore();
+  }
+});
+
+test("mergeAss appends signs once, keeps them pinned, and skips honorific duplicates", () => {
+  const header = [
+    "[Script Info]",
+    "PlayResX: 1920",
+    "PlayResY: 1080",
+    "[V4+ Styles]",
+    "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
+    "Style: Default,Gandhi Sans,80,&H00FFFFFF,&H000000FF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,4,0,2,0,0,60,1",
+    "[Events]",
+    "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text"
+  ].join("\n");
+  const base = header + [
+    "",
+    "Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,60,,Hello there",
+    "Dialogue: 0,0:00:02.00,0:00:03.00,Default,,0,0,60,,World"
+  ].join("\n");
+  const signs = [
+    "[V4+ Styles]",
+    "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
+    "Style: Default,Arial,40,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,2,0,8,10,10,10,1",
+    "Style: Signs,Arial,50,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,2,0,8,10,10,10,1",
+    "[Events]",
+    "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
+    "Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,Hello there",
+    "Dialogue: 0,0:00:03.00,0:00:04.00,Default,,0,0,0,,{\\pos(960,100)}New sign",
+    "Dialogue: 0,0:00:04.00,0:00:05.00,Signs,,0,0,0,,{\\pos(960,120)}Sign style"
+  ].join("\n");
+  const honorific = [
+    "[Events]",
+    "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
+    "Dialogue: 0,0:00:02.00,0:00:03.00,Default,,0,0,60,,World-san"
+  ].join("\n");
+
+  const out = mergeAss(base, [signs, honorific]);
+  assert.equal(out.split("Hello there").length - 1, 1, "duplicate sign is not added twice");
+  assert.ok(out.includes("{\\pos(960,100)}New sign"));
+  assert.ok(out.includes("Style: Signs,Arial,50,"), "sign style is kept");
+  assert.ok(out.includes("Style: Signs Default,Arial,40,"), "companion dialogue-looking style is made sign-classified");
+  assert.ok(out.includes(",Signs Default,,0,0,0,,{\\pos(960,100)}New sign"));
+  assert.ok(!out.includes("World-san"), "alternate dialogue at the same time is skipped");
+
+  const normalized = normalizeAss(out);
+  assert.ok(normalized.includes("{\\pos(960,100)}New sign"), "merged sign keeps its pinned position");
+  assert.ok(normalized.includes("{\\pos(960,120)}Sign style"));
+  assert.equal(normalized.split("Hello there").length - 1, 1);
+});
+
+test("pairs signs and honorific tracks with the matching release only", async () => {
+  const tracks = [
+    {
+      url: "https://fetch2.subtites4you.com/subtitles/p/p_eng_1.ass",
+      language: "English (English [MTBB])",
+      format: "ass",
+      isDefault: true
+    },
+    {
+      url: "https://fetch2.subtites4you.com/subtitles/p/p_eng_2.ass",
+      language: "English (English [Other])",
+      format: "ass",
+      isDefault: true
+    },
+    {
+      url: "https://fetch2.subtites4you.com/subtitles/p/p_eng_3.ass",
+      language: "English (English Forced [MTBB])",
+      format: "ass",
+      isDefault: false
+    },
+    {
+      url: "https://fetch2.subtites4you.com/subtitles/p/p_eng_4.ass",
+      language: "English (Signs & Songs [Other])",
+      format: "ass",
+      isDefault: false
+    },
+    {
+      url: "https://fetch2.subtites4you.com/subtitles/p/p_enm_5.ass",
+      language: "Language (enm) (Honorifics [MTBB])",
+      format: "ass",
+      isDefault: false
+    }
+  ];
+  const mock = mockFetch([
+    { match: "api.ani.zip", response: () => json({ mappings: { anilist_id: 5, mal_id: 5 } }) },
+    {
+      match: "reanime.cz/api/flix/5/1",
+      response: () => json({ success: true, servers: [{ dataLink: "https://flixcloud.cc/e/pair?v=1" }] })
+    },
+    { match: "flixcloud.cc/e/pair", response: () => embed(tracks) },
+    { match: "fetch2.subtites4you.com", response: () => new Response("", { status: 200 }) }
+  ]);
+  try {
+    const subtitles = await getSubtitles("series", "mal:5:1", "https://addon.test");
+    assert.equal(subtitles.length, 2);
+    assert.deepEqual(subtitles.map((track) => track.label), [
+      "Reanime · English (English [MTBB])",
+      "Reanime · English (English [Other])"
+    ]);
+    assert.deepEqual(new URL(subtitles[0].url).searchParams.getAll("merge"), [tracks[2].url, tracks[4].url]);
+    assert.deepEqual(new URL(subtitles[1].url).searchParams.getAll("merge"), [tracks[3].url]);
+  } finally {
+    mock.restore();
+  }
+});
+
+test("the /sub route merges companion signs into the served subtitle", async () => {
+  const baseUrl = "https://fetch2.subtites4you.com/subtitles/m/m_eng_3.ass";
+  const signsUrl = "https://fetch2.subtites4you.com/subtitles/m/m_eng_4.ass";
+  const tracks = [
+    { url: baseUrl, language: "English (Dialogue)", format: "ass", isDefault: true },
+    { url: signsUrl, language: "English (Signs & Songs)", format: "ass", isDefault: false }
+  ];
+  const base = [
+    "[Script Info]",
+    "PlayResX: 1920",
+    "PlayResY: 1080",
+    "[V4+ Styles]",
+    "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
+    "Style: Default,Arial,72,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,2,0,2,10,10,10,1",
+    "[Events]",
+    "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
+    "Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,10,,Base line"
+  ].join("\n");
+  const signs = [
+    "[Script Info]",
+    "PlayResX: 1920",
+    "PlayResY: 1080",
+    "[V4+ Styles]",
+    "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
+    "Style: Signs,Arial,50,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,2,0,8,10,10,10,1",
+    "[Events]",
+    "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
+    "Dialogue: 0,0:00:03.00,0:00:04.00,Signs,,0,0,0,,{\\pos(960,100)}Merged sign"
+  ].join("\n");
+  const mock = mockFetch([
+    { match: "api.ani.zip", response: () => json({ mappings: { anilist_id: 5, mal_id: 5 } }) },
+    {
+      match: "reanime.cz/api/flix/5/1",
+      response: () => json({ success: true, servers: [{ dataLink: "https://flixcloud.cc/e/m?v=1" }] })
+    },
+    { match: "flixcloud.cc/e/m", response: () => embed(tracks) },
+    { match: "m_eng_3.ass", response: () => new Response(base, { status: 200 }) },
+    { match: "m_eng_4.ass", response: () => new Response(signs, { status: 200 }) }
+  ]);
+  try {
+    const subtitles = await getSubtitles("series", "mal:5:1", "https://addon.test");
+    assert.equal(subtitles.length, 1);
+    const response = await handleRequest(new Request(subtitles[0].url));
+    assert.equal(response.status, 200);
+    const body = await response.text();
+    assert.ok(body.includes("Base line"));
+    assert.ok(body.includes("{\\pos(960,100)}Merged sign"));
+    assert.ok(body.includes("Style: Default,Gandhi Sans,80,"), "base dialogue gets fixed style");
+    assert.ok(body.includes("Style: Signs,Arial,50,"), "merged sign style stays");
   } finally {
     mock.restore();
   }
@@ -716,14 +874,12 @@ test("SubDL tracks are listed and labelled, after the matched Reanime one", asyn
 
   try {
     const subs = await getSubtitles("series", "anilist:113415:1", "https://addon.test", { SUBDL_API_KEY: "k" });
-    assert.equal(subs.length, 5, "Reanime returns 4 tracks + 1 SubDL");
+    assert.equal(subs.length, 3, "Reanime returns 2 merged tracks + 1 SubDL");
     assert.equal(subs[0].label, "Reanime · English (Dialogue)");
-    assert.equal(subs[1].label, "Reanime · English (Signs & Songs)");
-    assert.equal(subs[2].label, "Reanime · English Forced [MTBB]");
-    assert.equal(subs[3].label, "Reanime · English (Dubtitle(AI))");
-    assert.equal(subs[4].label, "SubDL · English (Jujutsu Kaisen - 01 [1080p])");
-    assert.equal(subs[4].url, "https://addon.test/subdl/111-222.ass");
-    assert.ok(!subs[4].url.includes("api_key"), "the key never reaches the player");
+    assert.equal(subs[1].label, "Reanime · English (Dubtitle(AI))");
+    assert.equal(subs[2].label, "SubDL · English (Jujutsu Kaisen - 01 [1080p])");
+    assert.equal(subs[2].url, "https://addon.test/subdl/111-222.ass");
+    assert.ok(!subs[2].url.includes("api_key"), "the key never reaches the player");
 
     const asked = mock.calls.find((call) => call.url.includes("api.subdl.com"));
     assert.ok(asked.url.includes("type=tv") && asked.url.includes("episode_number=1") && asked.url.includes("season_number=1"));
@@ -781,7 +937,7 @@ test("no SubDL key means no SubDL track and no extra request", async () => {
   ]);
   try {
     const subs = await getSubtitles("series", "anilist:113415:1", "https://addon.test", {});
-    assert.equal(subs.length, 4);
+    assert.equal(subs.length, 2);
     assert.ok(!mock.calls.some((call) => call.url.includes("subdl")));
   } finally {
     mock.restore();
@@ -814,7 +970,7 @@ test("SubDL batches are not mistaken for the requested episode", async () => {
   ]);
   try {
     const subs = await getSubtitles("series", "anilist:113415:1", "https://addon.test", { SUBDL_API_KEY: "k" });
-    assert.equal(subs.length, 4, "only Reanime is left: batches and srt-only uploads are skipped");
+    assert.equal(subs.length, 2, "only Reanime is left: batches and srt-only uploads are skipped");
   } finally {
     mock.restore();
   }
@@ -873,7 +1029,7 @@ test("a .zip-named row is not listed: verifying it would cost a download", async
   ]);
   try {
     const subs = await getSubtitles("series", "anilist:113415:1", "https://addon.test", { SUBDL_API_KEY: "k" });
-    assert.equal(subs.length, 4, "only Reanime is left");
+    assert.equal(subs.length, 2, "only Reanime is left");
     assert.ok(!mock.calls.some((call) => call.url.includes("dl.subdl.com")), "nothing was downloaded to find out");
   } finally {
     mock.restore();
@@ -900,7 +1056,7 @@ test("a SubDL row that names the .srt is dropped without any download", async ()
   ]);
   try {
     const subs = await getSubtitles("series", "anilist:113415:1", "https://addon.test", { SUBDL_API_KEY: "k" });
-    assert.equal(subs.length, 4);
+    assert.equal(subs.length, 2);
     assert.ok(!mock.calls.some((call) => call.url.includes("dl.subdl.com")));
   } finally {
     mock.restore();
@@ -956,7 +1112,7 @@ test("a 429 from SubDL hides its tracks until the window resets", async () => {
     assert.equal(served.status, 502);
 
     const subs = await getSubtitles("series", "anilist:113415:1", "https://addon.test", { SUBDL_API_KEY: "k" });
-    assert.equal(subs.length, 4, "no SubDL track is offered while the quota is spent");
+    assert.equal(subs.length, 2, "no SubDL track is offered while the quota is spent");
     assert.ok(!mock.calls.some((call) => call.url.includes("api.subdl.com")), "the search is skipped too");
   } finally {
     mock.restore();

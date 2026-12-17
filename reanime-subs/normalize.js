@@ -443,3 +443,251 @@ export function rescaleAss(text) {
   }
   return lines.join("\n");
 }
+// ---------------------------------------------------------------------------
+// Track merging
+//
+// Some releases ship signs/songs or honorific notes as a separate ASS file.
+// Appending them to the full-dialogue track gives one complete file. Events
+// already present in the base (same timing and text) are skipped so a "Signs &
+// Songs" subset does not double-render, and a same-time alternate dialogue
+// line from an Honorifics variant is dropped in favour of the base wording.
+// Companion styles get a "Signs " name when their own name looks like a
+// dialogue style, so normalizeAss() leaves pinned sign geometry untouched.
+// ---------------------------------------------------------------------------
+
+function assFields(raw) {
+  const at = raw.indexOf(":");
+  if (at < 0) return null;
+  return raw.slice(at + 1).trim().split(",");
+}
+
+function convertStyleLine(raw, fromFormat, toFormat, newName) {
+  const fields = assFields(raw) || [newName];
+  const from = fromFormat && fromFormat.length ? fromFormat : STYLE_FORMAT_FALLBACK;
+  const to = toFormat && toFormat.length ? toFormat : STYLE_FORMAT_FALLBACK;
+  let out;
+  if (from.join("|").toLowerCase() === to.join("|").toLowerCase()) {
+    out = fields.slice();
+  } else {
+    const byName = new Map();
+    from.forEach((name, i) => byName.set(name.trim().toLowerCase(), fields[i]));
+    out = to.map((name) => {
+      const value = byName.get(name.trim().toLowerCase());
+      return value === undefined ? "" : value;
+    });
+  }
+  if (!out.length) out = [newName];
+  out[0] = newName;
+  return ("Style: " + out.join(",")).trim();
+}
+
+function parseAssDialogue(raw, format) {
+  const at = raw.indexOf(":");
+  if (at < 0 || !/^Dialogue$/i.test(raw.slice(0, at).trim())) return null;
+  const fields = raw.slice(at + 1).replace(/^\s+/, "").split(",");
+  const fmt = format && format.length ? format : EVENT_FORMAT_FALLBACK;
+  const names = fmt.map((name) => name.trim().toLowerCase());
+  const styleAt = names.indexOf("style");
+  const textAt = names.indexOf("text");
+  const layerAt = names.indexOf("layer");
+  const startAt = names.indexOf("start");
+  const endAt = names.indexOf("end");
+  if (styleAt < 0 || textAt < 0) return null;
+  return {
+    fields,
+    fmt,
+    styleAt,
+    textAt,
+    style: (fields[styleAt] || "").trim(),
+    layer: layerAt >= 0 ? String(fields[layerAt] || "").trim() : "0",
+    start: fields[startAt] || "",
+    end: fields[endAt] || "",
+    text: fields.slice(textAt).join(",")
+  };
+}
+
+function rebuildAssDialogue(ev, baseFormat, style, text) {
+  const fmt = baseFormat && baseFormat.length ? baseFormat : ev.fmt;
+  const names = fmt.map((name) => name.trim().toLowerCase());
+  const textAt = names.indexOf("text");
+  if (textAt < 0) return null;
+  const source = new Map();
+  ev.fmt.forEach((name, i) => {
+    const key = name.trim().toLowerCase();
+    source.set(key, key === "text" ? text : i < ev.fields.length ? ev.fields[i] : "");
+  });
+  source.set("style", style);
+  const before = fmt.slice(0, textAt).map((name) => {
+    const value = source.get(name.trim().toLowerCase());
+    return value === undefined ? "" : value;
+  });
+  return "Dialogue: " + before.join(",") + "," + text;
+}
+
+function escapeAssName(name) {
+  return String(name).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function uniqueStyle(base, used) {
+  if (!used.has(base)) return base;
+  let n = 1;
+  let name;
+  do {
+    name = base + " " + n;
+    n += 1;
+  } while (used.has(name));
+  return name;
+}
+
+export function mergeAss(base, supplements = []) {
+  if (!base) return base;
+  const baseLines = String(base).split(/\r?\n/);
+  const extraStyles = [];
+  const extraEvents = [];
+  const styleLines = new Map();
+  const eventKeys = new Set();
+  const dialogueTimes = new Set();
+  let baseStyleFormat = null;
+  let baseEventFormat = null;
+  let section = "";
+  let stylesSeen = false;
+
+  const register = (ev) => {
+    eventKeys.add(ev.layer + "|" + ev.start + "|" + ev.end + "|" + ev.text);
+    if (isDialogueStyle(ev.style) && !/\\p[1-9]/.test(ev.text)) {
+      dialogueTimes.add(ev.start + "|" + ev.end);
+    }
+  };
+
+  for (const raw of baseLines) {
+    const header = /^\s*\[([^\]]+)\]\s*$/.exec(raw);
+    if (header) {
+      section = header[1].trim().toLowerCase();
+      if (section === "v4+ styles" || section === "v4 styles") stylesSeen = true;
+      continue;
+    }
+    if (section === "v4+ styles" || section === "v4 styles") {
+      if (/^Format:/i.test(raw)) {
+        baseStyleFormat = assFields(raw);
+      } else if (/^Style:/i.test(raw)) {
+        const fields = assFields(raw) || [];
+        const name = (fields[0] || "").trim();
+        if (name) styleLines.set(name, convertStyleLine(raw, baseStyleFormat, baseStyleFormat, name));
+      }
+      continue;
+    }
+    if (section === "events") {
+      if (/^Format:/i.test(raw)) {
+        baseEventFormat = assFields(raw);
+      } else if (/^Dialogue:/i.test(raw)) {
+        const ev = parseAssDialogue(raw, baseEventFormat);
+        if (ev) register(ev);
+      }
+    }
+  }
+
+  supplements.forEach((supplement, index) => {
+    if (!supplement) return;
+    const lines = String(supplement).split(/\r?\n/);
+    const rename = new Map();
+    let sec = "";
+    let styleFormat = null;
+    let eventFormat = null;
+
+    for (const raw of lines) {
+      const header = /^\s*\[([^\]]+)\]\s*$/.exec(raw);
+      if (header) {
+        sec = header[1].trim().toLowerCase();
+        continue;
+      }
+      if (sec === "v4+ styles" || sec === "v4 styles") {
+        if (/^Format:/i.test(raw)) {
+          styleFormat = assFields(raw);
+          continue;
+        }
+        if (!/^Style:/i.test(raw)) continue;
+        const fields = assFields(raw) || [];
+        const original = (fields[0] || "").trim();
+        if (!original) continue;
+        let name = original;
+        if (isDialogueStyle(original)) {
+          name = uniqueStyle("Signs " + original, styleLines);
+        } else {
+          const line = convertStyleLine(raw, styleFormat, baseStyleFormat, original);
+          if (styleLines.has(original) && styleLines.get(original) !== line) {
+            name = uniqueStyle(original + " M" + (index + 1), styleLines);
+          }
+        }
+        if (name !== original) rename.set(original, name);
+        if (!styleLines.has(name)) {
+          const line = convertStyleLine(raw, styleFormat, baseStyleFormat, name);
+          styleLines.set(name, line);
+          extraStyles.push(line);
+        }
+        continue;
+      }
+      if (sec === "events") {
+        if (/^Format:/i.test(raw)) {
+          eventFormat = assFields(raw);
+          continue;
+        }
+        if (!/^Dialogue:/i.test(raw)) continue;
+        const ev = parseAssDialogue(raw, eventFormat);
+        if (!ev) continue;
+        const key = ev.layer + "|" + ev.start + "|" + ev.end + "|" + ev.text;
+        if (eventKeys.has(key)) continue;
+        const isDialogue = isDialogueStyle(ev.style) && !/\\p[1-9]/.test(ev.text);
+        if (isDialogue && dialogueTimes.has(ev.start + "|" + ev.end)) continue;
+        let style = rename.get(ev.style) || ev.style;
+        let text = ev.text;
+        for (const [oldName, newName] of rename) {
+          if (style === oldName) style = newName;
+          if (text.includes("\\r" + oldName)) {
+            text = text.replace(
+              new RegExp("\\\\r" + escapeAssName(oldName) + "(?=\\\\|\\})", "g"),
+              "\\r" + newName
+            );
+          }
+        }
+        const line = rebuildAssDialogue(ev, baseEventFormat, style, text);
+        if (!line) continue;
+        extraEvents.push(line);
+        eventKeys.add(key);
+        if (isDialogue) dialogueTimes.add(ev.start + "|" + ev.end);
+      }
+    }
+  });
+
+  if (!extraStyles.length && !extraEvents.length) return base;
+
+  const out = [];
+  section = "";
+  let stylesFlushed = false;
+  let eventsFlushed = false;
+  for (const raw of baseLines) {
+    const header = /^\s*\[([^\]]+)\]\s*$/.exec(raw);
+    if (header) {
+      if (section === "v4+ styles" || section === "v4 styles") {
+        out.push(...extraStyles);
+        stylesFlushed = true;
+      }
+      if (section === "events") {
+        out.push(...extraEvents);
+        eventsFlushed = true;
+      }
+      section = header[1].trim().toLowerCase();
+    }
+    out.push(raw);
+  }
+  if ((section === "v4+ styles" || section === "v4 styles") && !stylesFlushed) out.push(...extraStyles);
+  if (section === "events" && !eventsFlushed) out.push(...extraEvents);
+  if (!stylesSeen && extraStyles.length) {
+    // ensureAssHeader() guarantees a style section for Reanime files; this
+    // only guards hand-built callers that omitted it.
+    const at = out.findIndex((line) => /^\s*\[Events\]\s*$/i.test(line));
+    const block = ["[V4+ Styles]", ...extraStyles];
+    if (at >= 0) out.splice(at, 0, ...block);
+    else out.push(...block);
+  }
+  return out.join("\n");
+}
