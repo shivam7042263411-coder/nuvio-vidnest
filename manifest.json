@@ -1,7 +1,7 @@
 {
   "name": "Direct MP4",
-  "version": "3.10.12",
-  "description": "Direct MP4 from VidLink and MovieBox, plus HLS from Vidly, MegaPlay and Reanime. Movies and shows in 1080p/4K when available, best quality otherwise; English and Hindi audio; Japanese anime in the original audio, Chinese anime in English sub and dub.",
+  "version": "3.11.0",
+  "description": "Direct MP4 from VidLink, MovieBox and SSR Movies, plus HLS from Vidly, MegaPlay and Reanime. Movies and shows in 1080p/4K when available, best quality otherwise; English and Hindi audio; Bollywood movies and Indian reality shows; Japanese anime in the original audio, Chinese anime in English sub and dub.",
   "scrapers": [
     {
       "id": "vidlink",
@@ -102,6 +102,27 @@
       ],
       "contentLanguage": [
         "ja",
+        "en"
+      ]
+    },
+    {
+      "id": "ssrmovies",
+      "name": "SSR Movies",
+      "description": "SSR Movies (ssrmovies.page) — direct MP4 Bollywood movies and Indian reality shows (Bigg Boss, Khatron Ke Khiladi) in 1080p/4K when available, best quality otherwise, Hindi audio.",
+      "version": "1.0.0",
+      "supportedTypes": [
+        "movie",
+        "tv",
+        "anime"
+      ],
+      "filename": "providers/ssrmovies.js",
+      "enabled": true,
+      "formats": [
+        "mp4"
+      ],
+      "logo": "https://site7.ssrmovies.page/favicon.ico",
+      "contentLanguage": [
+        "hi",
         "en"
       ]
     }
