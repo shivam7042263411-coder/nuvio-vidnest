@@ -242,6 +242,48 @@ test("walks the Kitsu sequel chain for a TMDB season above 1", async () => {
   }
 });
 
+test("maps a TMDB season through the season table instead of a shared TMDB id", async () => {
+  const seasonTable = [
+    { anidb_id: 12351, themoviedb_id: { tv: 73223 }, season: { tmdb: 0, tvdb: 0 } },
+    { anidb_id: 12665, themoviedb_id: { tv: 73223 }, season: { tmdb: 1, tvdb: 1 } },
+    { anidb_id: 19433, themoviedb_id: { tv: 73223 }, season: { tmdb: 2, tvdb: 2 } }
+  ];
+  const mock = mockFetch([
+    { match: "anime-lists-reduced.json", response: () => json(seasonTable) },
+    {
+      match: "api.ani.zip",
+      response: (target) =>
+        target.includes("anidb_id=19433")
+          ? json({
+              mappings: { anilist_id: 195604, mal_id: 61967, kitsu_id: 50024 },
+              episodes: {},
+              titles: { en: "Black Clover Second Season" }
+            })
+          : json({ mappings: { anilist_id: 87528, mal_id: 33950, kitsu_id: 12625 }, episodes: {} })
+    },
+    {
+      match: "reanime.cz/api/flix/195604/1",
+      response: () => json({ success: true, servers: [{ dataLink: "https://flixcloud.cc/e/bc?v=1" }] })
+    },
+    { match: "flixcloud.cc/e/bc", response: () => embed(ASS_TRACKS) }
+  ]);
+
+  try {
+    const subtitles = await getSubtitles("series", "tmdb:73223:2:1", "https://addon.test");
+    assert.equal(subtitles.length, 2);
+    assert.deepEqual(subtitles.map((track) => track.label), [
+      "Reanime · English (Dialogue)",
+      "Reanime · English (Dubtitle(AI))"
+    ]);
+    assert.ok(mock.calls.some((call) => call.url.includes("api.ani.zip/mappings?anidb_id=19433")));
+    assert.ok(!mock.calls.some((call) => call.url.includes("themoviedb_id=73223")));
+    assert.ok(!mock.calls.some((call) => call.url.includes("media-relationships")));
+    assert.ok(mock.calls.some((call) => call.url.includes("reanime.cz/api/flix/195604/1?mal=61967")));
+  } finally {
+    mock.restore();
+  }
+});
+
 test("an unresolvable season returns nothing instead of season 1's tracks", async () => {
   const mock = mockFetch([
     { match: "api.ani.zip", response: () => json({ mappings: { anilist_id: 151807, mal_id: 52299, kitsu_id: 46415 } }) },

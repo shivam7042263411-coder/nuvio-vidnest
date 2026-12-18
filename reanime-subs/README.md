@@ -47,12 +47,12 @@ On a TV box pointing at your computer, use the computer's LAN IP, e.g. `http://1
 ## What it does
 
 1. Reads the id Nuvio passes: `kitsu:11:45`, `mal:21:1161`, `anilist:176496:1`, `anidb:…`, `tmdb:127532:2:1`, `tvdb:…`, `tt21209876:2:1`.
-2. Maps it to an AniList id with [ani.zip](https://api.ani.zip) (ARM as fallback), because Reanime's player endpoint is keyed by AniList id.
+2. Maps it to an AniList id with [ani.zip](https://api.ani.zip) (ARM as fallback), because Reanime's player endpoint is keyed by AniList id. TMDB show seasons use the anime-lists season table first, then ani.zip by AniDB id.
 3. Asks Reanime: `GET /api/flix/<anilistId>/<episode>?mal=<malId>` and follows each `flixcloud.cc/e/<aid>` embed.
 4. Returns every working English `.ass`/`.ssa` track, full-dialogue tracks first (Reanime's `default:true` track ahead of the rest), then standalone partial ASS/SSA tracks and full English `.srt` tracks converted to ASS with the same fixed style. Matching signs/songs/forced/honorific companion tracks are merged into their release's full track (duplicate cues are skipped) so one track carries dialogue + signs + honorifics; a partial track is only listed alone when no full track can take it. Files that return 404/410 on every subtitle host are dropped so selecting a track always finds subtitles. `.sup`, other languages, and non-dialogue `.srt` tracks are not served.
 5. Serves each file through `/sub/<encoded>.ass` (Reanime) or `/subdl/<id>.ass` (SubDL), which rewrite its geometry so every stream looks identical (see below).
 
-TMDB shows put every anime season behind one show id, while Reanime keys each season separately. A season above 1 is walked through Kitsu's sequel relations (AniList blocks Workers' egress with a 403). If the season cannot be resolved, nothing is returned rather than season 1's subtitles, which would play at the wrong episode.
+TMDB shows put every anime season behind one show id, while Reanime keys each season separately. TMDB requests map show + season through the anime-lists season table to an AniDB id, then ani.zip to AniList — ani.zip's TMDB lookup can otherwise pick a sibling entry sharing that id (Black Clover's TMDB id points at its OVA). When the table has no unique row, seasons above 1 are walked through Kitsu's sequel relations (AniList blocks Workers' egress with a 403). If the season cannot be resolved, nothing is returned rather than season 1's subtitles, which would play at the wrong episode.
 
 ## Fixed size, position, font and style
 
@@ -221,4 +221,4 @@ path like `/subdl/` so the key never reaches the player.
 - SubDL uploads are `.ass`/`.ssa` only. Every matching upload for the episode is listed (up to the host's download quota when served).
 - SubDL rows named only `.zip` are not listed: checking them would cost one of the ~50 downloads per 8 hours that the host allows.
 - A small constant offset can still appear when Reanime's subtitle release differs from the video release you play (TV vs BluRay, different encode). Several English entries are returned when Reanime has them, so try the next one — the mismatched release is the cause, not the addon.
-- A multi-season show whose seasons Kitsu does not chain by sequel relations returns no tracks rather than another season's subtitles.
+- A multi-season show whose season is missing from the anime-lists table and is not chained by Kitsu sequel relations returns no tracks rather than another season's subtitles.

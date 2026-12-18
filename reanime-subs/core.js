@@ -81,7 +81,7 @@ function allowedSubHost(hostname) {
 
 export const MANIFEST = {
   id: "cz.reanime.subtitles",
-  version: "1.1.13",
+  version: "1.1.14",
   name: "Reanime.cz Subtitles",
   description:
     "ASS/SSA subtitles from Reanime.cz for anime episodes. Resolves Kitsu, MAL, AniList, AniDB, TMDB, TVDB and IMDb ids to Reanime's catalogue.",
@@ -225,8 +225,78 @@ async function mapIds(source, value) {
 }
 
 // TMDB puts every anime season behind one show id, while AniList (and Reanime)
-// key each season separately. Kitsu records the sequel relations, and ani.zip
-// maps each Kitsu id back to AniList; neither is blocked from Workers.
+// key each season separately. ani.zip's TMDB lookup can pick any AniList entry
+// sharing that id (Black Clover's TMDB id points at its OVA), so use the
+// community anime-lists table to map TMDB show + season to an AniDB id first.
+// The table is cached at the edge and parsed once per Worker isolate.
+const FRIBB = "https://cdn.jsdelivr.net/gh/Fribb/anime-lists@master/anime-lists-reduced.json";
+const FRIBB_CACHE_KEY = "https://anime-lists.internal/tmdb-seasons";
+let tmdbSeasonIndexPromise = null;
+
+function loadTmdbSeasonIndex() {
+  if (!tmdbSeasonIndexPromise) {
+    tmdbSeasonIndexPromise = (async () => {
+      const cache = edgeCache();
+      let text = "";
+      if (cache) {
+        try {
+          const hit = await cache.match(FRIBB_CACHE_KEY);
+          if (hit) text = await hit.text();
+        } catch (e) {}
+      }
+      if (!text) {
+        text = await request(FRIBB, { headers: { "User-Agent": UA } }, 8000);
+        if (cache) {
+          await cache
+            .put(
+              FRIBB_CACHE_KEY,
+              new Response(text, { headers: { "Cache-Control": "public, max-age=21600" } })
+            )
+            .catch(() => {});
+        }
+      }
+      const index = new Map();
+      for (const row of JSON.parse(text)) {
+        const tv = row && row.themoviedb_id && row.themoviedb_id.tv;
+        const season = row && row.season && row.season.tmdb;
+        if (tv == null || season == null || !row.anidb_id) continue;
+        const key = Number(tv) + ":" + Number(season);
+        const anidb = Number(row.anidb_id);
+        if (!index.has(key)) index.set(key, anidb);
+        else if (index.get(key) !== anidb) index.set(key, null);
+      }
+      return index;
+    })().catch((e) => {
+      tmdbSeasonIndexPromise = null;
+      throw e;
+    });
+  }
+  return tmdbSeasonIndexPromise;
+}
+
+async function mapTmdbSeason(tmdbId, season) {
+  try {
+    const index = await loadTmdbSeasonIndex();
+    const anidb = index.get(Number(tmdbId) + ":" + Number(season));
+    if (!anidb) return null;
+    const body = await requestJson(ANIZIP + "?anidb_id=" + anidb);
+    const mappings = body && body.mappings;
+    if (!mappings || !mappings.anilist_id) return null;
+    return {
+      anilist: Number(mappings.anilist_id),
+      mal: Number(mappings.mal_id) || 0,
+      kitsu: Number(mappings.kitsu_id) || 0,
+      episodes: (body && body.episodes) || {},
+      titles: titlesFrom(body)
+    };
+  } catch (e) {
+    return null;
+  }
+}
+
+// A season the community table could not resolve falls back to AniList's first
+// entry plus Kitsu's sequel chain. Kitsu records the sequel relations, and
+// ani.zip maps each Kitsu id back to AniList; neither is blocked from Workers.
 // shortcut: only sequel relations are walked; a season exposed as a prequel or
 // side story resolves to nothing, never to the previous season's subtitles.
 async function kitsuRelations(kitsuId, role) {
@@ -687,18 +757,28 @@ export async function getSubtitles(mediaType, rawId, origin = "", env = {}) {
   const parsed = parseId(rawId);
   if (!parsed) return [];
 
-  // An AniList id is already what Reanime keys on; skip the mapping hop.
-  const mapping =
-    parsed.source === "anilist"
-      ? { anilist: Number(parsed.value), mal: 0, kitsu: 0, episodes: {} }
-      : await mapIds(parsed.source, parsed.value);
-  if (!mapping || !mapping.anilist) return [];
-
   const episode = parsed.episode > 0 ? parsed.episode : 1;
   const season = parsed.seasonGiven ? parsed.season : 1;
-  // A season that cannot be resolved must not fall back to season 1: that is a
-  // different episode's subtitle, which is exactly how a special plays "way off".
-  const resolved = await resolveSeason(mapping, season, episode);
+
+  // TMDB puts every anime season behind one show id, and ani.zip's lookup can
+  // return a sibling entry sharing that id. Prefer the season-aware table.
+  let mapping = null;
+  let resolved = null;
+  if (parsed.source === "tmdb" && mediaType !== "movie") {
+    mapping = await mapTmdbSeason(parsed.value, season);
+    if (mapping) resolved = mapping;
+  }
+  if (!resolved) {
+    // An AniList id is already what Reanime keys on; skip the mapping hop.
+    mapping =
+      parsed.source === "anilist"
+        ? { anilist: Number(parsed.value), mal: 0, kitsu: 0, episodes: {} }
+        : await mapIds(parsed.source, parsed.value);
+    if (!mapping || !mapping.anilist) return [];
+    // A season that cannot be resolved must not fall back to season 1: that is a
+    // different episode's subtitle, which is exactly how a special plays "way off".
+    resolved = await resolveSeason(mapping, season, episode);
+  }
   if (!resolved) return [];
 
   const anilistId = resolved.anilist;
