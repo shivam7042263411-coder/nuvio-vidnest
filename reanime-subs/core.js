@@ -81,7 +81,7 @@ function allowedSubHost(hostname) {
 
 export const MANIFEST = {
   id: "cz.reanime.subtitles",
-  version: "1.1.14",
+  version: "1.1.16",
   name: "Reanime.cz Subtitles",
   description:
     "ASS/SSA subtitles from Reanime.cz for anime episodes. Resolves Kitsu, MAL, AniList, AniDB, TMDB, TVDB and IMDb ids to Reanime's catalogue.",
@@ -976,32 +976,48 @@ function ensureAssHeader(text) {
 }
 
 // Reanime's embed advertises a subtitle host that can lag behind its CDN: the
-// same path is still served by fetch2, so a miss on the advertised host is
-// retried there before failing.
-const SUB_FALLBACK = "https://fetch2.subtites4you.com";
+// same path is usually still served by one of the fetch mirrors, so a miss on
+// the advertised host is retried there before failing. The mirrors rotate
+// which one holds a given release, so every one is tried.
+const SUB_FALLBACKS = [
+  "https://fetch2.subtites4you.com",
+  "https://fetch1.subtites4you.com",
+  "https://fetch3.subtites4you.com"
+];
 // A listing probe only asks whether the file exists, so a HEAD gets an answer
 // fast; a dead host must not stall the whole subtitle list.
 const PROBE_TIMEOUT_MS = 4000;
 
-// True unless every host that could serve the track answers 404/410.
+const isOk = (status) => status >= 200 && status < 300;
+const isGone = (status) => status === 404 || status === 410;
+
+async function probeStatus(href) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), PROBE_TIMEOUT_MS);
+  try {
+    const response = await fetch(href, { method: "HEAD", signal: controller.signal });
+    return response.status;
+  } catch (e) {
+    return 0;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// True unless every host that could serve the track answers 404/410. A
+// timeout or error keeps the track: a slow mirror must not empty the list.
 async function subtitleExists(href) {
   const target = new URL(href);
-  const statuses = await Promise.all(
-    subtitleCandidates(target).map(async (candidate) => {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), PROBE_TIMEOUT_MS);
-      try {
-        const response = await fetch(candidate, { method: "HEAD", signal: controller.signal });
-        return response.status;
-      } catch (e) {
-        return 0;
-      } finally {
-        clearTimeout(timer);
-      }
-    })
-  );
-  if (statuses.some((status) => status >= 200 && status < 300)) return true;
-  return !statuses.some((status) => status === 404 || status === 410);
+  const candidates = subtitleCandidates(target);
+  const own = candidates.filter((candidate) => new URL(candidate).origin === target.origin);
+  // Check the advertised host first; a healthy host costs one probe and does
+  // not spend mirror requests. Mirrors are only asked when it answers 404/410.
+  const ownStatuses = await Promise.all(own.map(probeStatus));
+  if (ownStatuses.some(isOk) || ownStatuses.some((status) => !isGone(status))) return true;
+  const rest = candidates.filter((candidate) => !own.includes(candidate));
+  const statuses = await Promise.all(rest.map(probeStatus));
+  if (statuses.some(isOk)) return true;
+  return !statuses.every(isGone);
 }
 
 // Every URL that can serve one track, in the order /sub/ tries them. A path
@@ -1015,9 +1031,10 @@ function subtitleCandidates(target) {
     srt.pathname += ".srt";
     candidates.push(srt.href);
   }
-  if (target.origin !== SUB_FALLBACK) {
-    candidates.push(SUB_FALLBACK + target.pathname + target.search);
-    if (!hasExt) candidates.push(SUB_FALLBACK + target.pathname + ".srt" + target.search);
+  for (const fallback of SUB_FALLBACKS) {
+    if (target.origin === fallback) continue;
+    candidates.push(fallback + target.pathname + target.search);
+    if (!hasExt) candidates.push(fallback + target.pathname + ".srt" + target.search);
   }
   return candidates;
 }

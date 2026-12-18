@@ -1192,6 +1192,45 @@ test("the /sub route falls back to the CDN when the advertised host 404s", async
   }
 });
 
+test("the /sub route falls back to an alternate fetch mirror when fetch2 is missing", async () => {
+  const tracks = [
+    {
+      url: "https://lostdreamland.cc/subtitles/bc/bc_eng_4.ass",
+      language: "English (Track 4 (ENG))",
+      format: "ass",
+      isDefault: true
+    }
+  ];
+  const mock = mockFetch([
+    { match: "api.ani.zip", response: () => json({ mappings: { anilist_id: 195604, mal_id: 61967 } }) },
+    {
+      match: "reanime.cz/api/flix/195604/5",
+      response: () => json({ success: true, servers: [{ dataLink: "https://flixcloud.cc/e/bc5?v=1" }] })
+    },
+    { match: "flixcloud.cc/e/bc5", response: () => embed(tracks) },
+    { match: "lostdreamland.cc", response: () => new Response('{"error":"Item not found"}', { status: 404 }) },
+    { match: "fetch2.subtites4you.com", response: () => new Response("", { status: 404 }) },
+    { match: "fetch1.subtites4you.com", response: () => new Response(ASS_SAMPLE, { status: 200 }) }
+  ]);
+
+  try {
+    const subtitles = await getSubtitles("series", "anilist:195604:5", "https://addon.test");
+    assert.equal(subtitles.length, 1);
+    assert.equal(subtitles[0].label, "Reanime · English (Track 4 (ENG))");
+
+    const response = await handleRequest(new Request(subtitles[0].url));
+    assert.equal(response.status, 200);
+    const body = await response.text();
+    assert.ok(body.includes("Hello there"));
+    assert.ok(
+      mock.calls.some((call) => call.url === "https://fetch1.subtites4you.com/subtitles/bc/bc_eng_4.ass"),
+      "alternate mirror was tried"
+    );
+  } finally {
+    mock.restore();
+  }
+});
+
 test("the /sub route appends .srt on the fallback host when the clean URL has no extension", async () => {
   const mock = mockFetch([
     { match: "lostdreamland.cc", response: () => new Response('{"error":"Item not found"}', { status: 404 }) },
@@ -1241,6 +1280,8 @@ test("only tracks whose file still exists are listed", async () => {
     { match: "flixcloud.cc/e/dead", response: () => embed(tracks) },
     { match: "lostdreamland.cc", response: () => new Response("", { status: 404 }) },
     { match: "fetch2.subtites4you.com/subtitles/dead/", response: () => new Response("", { status: 404 }) },
+    { match: "fetch1.subtites4you.com/subtitles/dead/", response: () => new Response("", { status: 404 }) },
+    { match: "fetch3.subtites4you.com/subtitles/dead/", response: () => new Response("", { status: 404 }) },
     { match: "fetch2.subtites4you.com/subtitles/live/", response: () => new Response("", { status: 200 }) }
   ]);
 
@@ -1253,6 +1294,69 @@ test("only tracks whose file still exists are listed", async () => {
       mock.calls.some((call) => call.url === tracks[0].url && call.options.method === "HEAD"),
       "dead track was probed before being dropped"
     );
+  } finally {
+    mock.restore();
+  }
+});
+
+test("a track whose mirrors time out stays listed when the advertised host 404s", async () => {
+  const tracks = [
+    {
+      url: "https://lostdreamland.cc/subtitles/flaky/flaky_eng_4.ass",
+      language: "English (Track 4 (ENG))",
+      format: "ass",
+      isDefault: true
+    }
+  ];
+  const mock = mockFetch([
+    { match: "api.ani.zip", response: () => json({ mappings: { anilist_id: 5, mal_id: 5 } }) },
+    {
+      match: "reanime.cz/api/flix/5/1",
+      response: () => json({ success: true, servers: [{ dataLink: "https://flixcloud.cc/e/flaky?v=1" }] })
+    },
+    { match: "flixcloud.cc/e/flaky", response: () => embed(tracks) },
+    { match: "lostdreamland.cc", response: () => new Response("", { status: 404 }) },
+    { match: "fetch2.subtites4you.com", response: () => new Response("", { status: 404 }) },
+    {
+      match: "fetch1.subtites4you.com",
+      response: () => {
+        throw new Error("network down");
+      }
+    }
+  ]);
+
+  try {
+    const subtitles = await getSubtitles("series", "mal:5:1");
+    assert.equal(subtitles.length, 1);
+    assert.equal(subtitles[0].label, "Reanime · English (Track 4 (ENG))");
+  } finally {
+    mock.restore();
+  }
+});
+
+test("a healthy advertised host is not probed on the mirrors", async () => {
+  const tracks = [
+    {
+      url: "https://lostdreamland.cc/subtitles/ok/ok_eng_4.ass",
+      language: "English (Track 4 (ENG))",
+      format: "ass",
+      isDefault: true
+    }
+  ];
+  const mock = mockFetch([
+    { match: "api.ani.zip", response: () => json({ mappings: { anilist_id: 5, mal_id: 5 } }) },
+    {
+      match: "reanime.cz/api/flix/5/1",
+      response: () => json({ success: true, servers: [{ dataLink: "https://flixcloud.cc/e/ok?v=1" }] })
+    },
+    { match: "flixcloud.cc/e/ok", response: () => embed(tracks) },
+    { match: "lostdreamland.cc", response: () => new Response("", { status: 200 }) }
+  ]);
+
+  try {
+    const subtitles = await getSubtitles("series", "mal:5:1");
+    assert.equal(subtitles.length, 1);
+    assert.ok(!mock.calls.some((call) => call.url.includes("fetch2.subtites4you.com")));
   } finally {
     mock.restore();
   }
